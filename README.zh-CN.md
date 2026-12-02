@@ -69,6 +69,17 @@ flowchart LR
 
 ## 🚀 快速开始
 
+### Claude Code 插件（macOS，Apple Silicon）
+
+插件会注册服务器，在每次会话开始时检查引擎是否已安装，并添加 `/audio-studio:setup` 和 `/audio-studio:desk` 两个命令。
+
+```bash
+claude plugin marketplace add xuanjia-liu/audio-studio
+claude plugin install audio-studio@audio-studio-mcp
+```
+
+然后在 Claude Code 中运行 `/audio-studio:setup`。它会把本仓库 clone 到 `~/audio-studio-mcp`，运行 `install.sh`（环境要求与下方 macOS 相同），并告诉你何时重新连接。若要使用已有的安装，在 `~/.claude/settings.json` 的 `env` 中把 `AUDIO_STUDIO_HOME` 设为它的绝对路径。Windows 请使用下方的手动安装。详见 [plugin/README.md](plugin/README.md)（英文）。
+
 ### macOS（Apple Silicon）
 
 **环境要求：**
@@ -78,8 +89,8 @@ flowchart LR
 - `git` 和 [`ffmpeg`](https://ffmpeg.org)（`brew install ffmpeg`）
 
 ```bash
-git clone https://github.com/kanaworksai-hue/audio-studio-mcp.git
-cd audio-studio-mcp
+git clone https://github.com/xuanjia-liu/audio-studio.git
+cd audio-studio
 ./install.sh
 ```
 
@@ -106,8 +117,8 @@ claude mcp add --scope user audio-studio -- /path/to/audio-studio-mcp/.venv/bin/
 - 一个免费的 [Hugging Face](https://huggingface.co) 账号。PyTorch 版权重需要先同意许可：打开 [stabilityai/stable-audio-3-medium](https://huggingface.co/stabilityai/stable-audio-3-medium)，同意一次许可即可
 
 ```powershell
-git clone https://github.com/kanaworksai-hue/audio-studio-mcp.git
-cd audio-studio-mcp
+git clone https://github.com/xuanjia-liu/audio-studio.git
+cd audio-studio
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
@@ -151,7 +162,7 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 
 > [!TIP]
 > **让 AI 帮你装。** 把这句话贴给 Claude Code：
-> *“按照 https://github.com/kanaworksai-hue/audio-studio-mcp 的 README（包括写给 AI agent 的说明）安装它，并注册成 MCP 服务器。”*
+> *“按照 https://github.com/xuanjia-liu/audio-studio 的 README（包括写给 AI agent 的说明）安装它，并注册成 MCP 服务器。”*
 >
 > **写给 AI agent 的说明（仅 Windows；macOS 不需要登录）：** 权重需要同意许可，必须用用户本人的 Hugging Face 账号登录。
 > - 下载权重前先用 `hf auth whoami` 检查登录状态（安装脚本运行过一次后用 `.venv\Scripts\hf.exe auth whoami`）。`install.ps1` 也会检查，未登录时会打印 `ACTION NEEDED` 并停止。
@@ -170,7 +181,8 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 |---|---|
 | `generate_audio` | 文本生成 BGM、乐器 loop/分轨或音效。每次 1–4 个候选，支持 `bpm` 和结构化音效字段 |
 | `edit_audio` | `variation`（整段换风格）、`inpaint`（重绘某个时间段）、`continue`（续写延长），同样 1–4 个候选 |
-| `process_audio` | 裁剪 → 去首尾静音 → 单声道 → 重采样/响度 → 无缝循环 → 淡入淡出 → 峰值归一化或峰值上限 → WAV / OGG / FLAC。不修改原文件 |
+| `process_audio` | 裁剪 → 去首尾静音 → 单声道 → 重采样/响度 → 无缝循环 → 淡入淡出 → 峰值归一化或峰值上限 → WAV / OGG / FLAC / MP3。不修改原文件 |
+| `generate_song` | 用 ACE-Step 1.5 生成带人声和歌词的歌曲（或纯音乐），10 秒到 10 分钟，支持 50 多种语言。需要安装 ACE-Step |
 | `unload_models` | 立刻释放模型占用的内存 |
 
 <details>
@@ -183,6 +195,49 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 - **`process_audio` 的标准化**：音效常用 `peak`；`loudness` 会标准化到目标 LUFS，−14 用于流媒体和视频，−16 用于游戏 BGM，−23 用于广播。
 
 生成的文件是 44.1 kHz 24-bit 立体声 WAV，写到本目录的 `outputs/`，旁边各有一个 `<文件名>.json`。处理后的文件会在 `source` 里保留原始生成信息。
+
+Prompt、种子和模型也会写入每个文件自身的标签（WAV INFO、FLAC 和 OGG 注释、MP3 ID3），所以只把音频复制到游戏引擎或剪辑软件时也不会丢失。MP3 的注释标签需要 ffmpeg。
+
+- **`model`**（generate 和 edit）：本次调用使用 `medium`、`sm-music` 或 `sm-sfx`。小模型快几倍，适合打草稿，最长 120 秒。同一个种子换了模型会得到不同的声音。尚未下载的权重会在首次使用时自动下载（macOS 上每个约 1.3 GB）。
+</details>
+
+## 🎛️ 工作台与 Mac 应用
+
+除了 MCP 工具，服务器还带有一个浏览器里的小工作台，不用聊天客户端也能生成、试听、编辑和导出。它调用同样的工具，写入同一个 `outputs/` 文件夹。
+
+```bash
+.venv/bin/audio-studio-mcp --ui            # 打开 http://127.0.0.1:8787/
+.venv/bin/audio-studio-mcp --ui 8790 --no-browser
+```
+
+在 Mac 上可以把它装进原生窗口。构建需要 Xcode Command Line Tools 和 macOS 14 或更高版本：
+
+```bash
+macos/build-app.sh                         # 在本文件夹生成「Audio Studio.app」
+open "Audio Studio.app"                     # 或双击「Open Audio Studio.command」
+```
+
+应用会在 8787 到 8796 中第一个空闲端口启动工作台，退出时将其停止。如果已有工作台在运行，应用会直接使用它，退出时也不会停止它。导出和保存使用 macOS 的保存面板。服务器日志位于 `~/Library/Logs/Audio Studio.log`。
+
+工作台只监听 `127.0.0.1`，并拒绝来自其他网站的请求，所以浏览器里打开的网页无法操控它。同一个进程里 `--ui` 和 `--http` 只能二选一。
+
+<details>
+<summary><b>工作台能做什么</b></summary>
+
+- **同一次请求的几个结果放在一起。** 用 A–D 按钮或数字键 1–4 切换，播放位置保持不变，方便对比。
+- **Remix**把某个结果的 prompt、类型、时长、速度和设置载入编辑区。勾选「Same seed」即可再生成同样的结果。
+- 可以对列表**重命名、加星、搜索和筛选**。「Move to Trash」可以在弹出的提示里撤销，「Keep only B」会清掉同一请求的其他结果。
+- **进度**显示正在生成第几个，并在计时过一次热启动后显示大约剩余时间。生成多个时可以在当前这个完成后停止，保留已完成的部分。
+- **Prompt 辅助：** 字数统计、对人声相关词和非英文 prompt 的提醒，以及模型实际读取的文本。
+- **导出预设**（游戏音效、游戏循环、视频），并记住上次的设置。「Hear the seam」可在导出前听循环结尾接回开头的效果。
+- **导入：** 用导入按钮或把文件拖到列表上，即可导入 WAV、FLAC、OGG、MP3、AIFF、M4A 等。WAV、FLAC、OGG、MP3 原样保留，其他格式转为 WAV。导入的音频可以像其他结果一样延长、改风格、局部重绘和导出。
+- **草稿：** 打开「Draft」后，用对应类型的小模型生成（快几倍）。草稿的「Make final」可以在完整模型上生成新结果，或用「Keep this shape」在完整模型上保留草稿的结构重新生成。
+- **歌曲：** 「Song」标签页用 ACE-Step 1.5（MIT 许可）生成带人声的歌曲。描述风格，填入带 `[verse]` / `[chorus]` 标记的歌词，或留空生成纯音乐，并选择语言或自动识别。闲置后的第一首需要约 1 分钟加载模型，之后 30 秒的歌曲在 M 系列 Mac 上约 20 秒。「Write lyrics」用 ACE-Step 的规划模型起草歌词（对「Xmas」这样简短的想法，也会补全风格描述）。没有段落标记的歌词会自动加上 `[verse]`，因为带标记的歌词更容易被唱出来；短于 30 秒的歌曲常常还没唱就结束了。
+- **模型：** 「Settings > Models」可以下载、查看和删除各个模型：Stable Audio 3 medium（6.9 GB，必需）、两个小型草稿模型（各 1.4 GB，共用部分文件）和 ACE-Step 1.5（含运行环境、turbo 渲染器和 1.7B 歌曲规划器约 11 GB）。歌曲也可以改用更快的 0.6B 规划器（1.4 GB）或更大的 XL turbo 渲染器（20 GB，约慢 10 倍）；用「Use」选择歌曲使用哪一个。下载会显示进度，停止后可续传，一次只下载一个。删除 medium 后，重新下载之前无法生成；删除前工作台会提示。
+- **Prompt 库：** 用 prompt 下方的「Save」或结果菜单里的「Save prompt…」，连同名称、标签和可选的种子一起保存。从「Library」打开，可搜索、按标签筛选，并导出或导入 JSON 文件来分享。所有项目共用一个库。
+- **浅色／深色**跟随系统。Mac 应用在后台生成完成时会发通知并显示 Dock 角标。
+
+快捷键：<kbd>Space</kbd> 播放／暂停，<kbd>↑</kbd> <kbd>↓</kbd> 在结果间移动，<kbd>1</kbd>–<kbd>4</kbd> 选择结果，<kbd>S</kbd> 加星，<kbd>L</kbd> 循环播放，<kbd>/</kbd> 搜索，<kbd>⌘</kbd><kbd>↩</kbd> 生成。
 </details>
 
 ## ⚙️ 配置
@@ -200,6 +255,8 @@ macOS 上下载不需要登录，用 `hf auth login` 登录后 Hugging Face 的�
 | `AUDIO_STUDIO_SA3_DIR` | `<repo>/vendor/stable-audio-3` | 使用别处的 stable-audio-3 checkout |
 | `AUDIO_STUDIO_BACKEND` | `auto` | `auto`、`sa3-mlx`（Apple Silicon）或 `sa3-torch`（PyTorch，NVIDIA） |
 | `AUDIO_STUDIO_FFMPEG` | `PATH` 里的 `ffmpeg` | ffmpeg 路径 |
+| `AUDIO_STUDIO_ACE_DIR` | `<repo>/vendor/ace-step` | ACE-Step 1.5 本体、Python 环境和权重的位置 |
+| `AUDIO_STUDIO_LIBRARY` | 应用数据目录 | 工作台 prompt 库的文件。macOS：`~/Library/Application Support/Audio Studio/prompts.json` |
 
 用 `claude mcp add ... -e 名称=值` 传入，或写在客户端配置的 `env` 里。
 </details>
@@ -321,6 +378,7 @@ Windows + RTX 3060 12 GB，medium 模型：
 
 ```bash
 uv run pytest                              # 离线测试，不需要模型
+uv run ruff check                          # lint
 .venv/bin/python scripts/smoke_test.py     # 用真实模型的端到端测试（M1 上约 30 秒）
 ```
 
@@ -329,6 +387,8 @@ Windows 上：`.venv\Scripts\python scripts\smoke_test.py`（RTX 3060 上约 45 
 ```
 src/audio_studio_mcp/
   server.py            MCP 工具（与后端无关）
+  studio.py            工作台服务器（--ui）
+  ui/                  工作台页面、脚本、样式和内置字体
   prompts.py           prompt 拼接，以及发给客户端的说明
   post.py              后期处理和导出
   backends/base.py     后端接口

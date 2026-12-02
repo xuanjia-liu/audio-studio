@@ -4,9 +4,11 @@ import shutil
 from pathlib import Path
 
 import pytest
+import soundfile as sf
 from mcp import Client
 
 from audio_studio_mcp import post, server
+
 from conftest import sine
 
 pytestmark = pytest.mark.anyio
@@ -24,7 +26,7 @@ async def call(name, args):
 async def test_tools_listed():
     async with Client(server.server) as c:
         names = sorted(t.name for t in (await c.list_tools()).tools)
-    assert names == ["edit_audio", "generate_audio", "process_audio", "unload_models"]
+    assert names == ["edit_audio", "generate_audio", "generate_song", "process_audio", "unload_models"]
 
 
 async def test_generate_writes_wav_and_sidecar(fake):
@@ -117,6 +119,16 @@ async def test_process_keeps_source_metadata(fake, tmp_path):
     assert meta["source"]["seed"] == 3
 
 
+@pytest.mark.skipif("MP3" not in sf.available_formats(), reason="libsndfile without MP3")
+async def test_process_writes_mp3(fake, tmp_path):
+    src = tmp_path / "in.wav"
+    post.write(src, sine(0.4), 44100, "wav")
+    r = await call("process_audio", {"input_audio": str(src), "format": "mp3", "sample_rate": 44100})
+    assert r["format"] == "mp3" and Path(r["path"]).suffix == ".mp3"
+    audio, sr = post.read(r["path"])
+    assert sr == 44100 and audio.shape[0] == 2
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 async def test_process_resamples_to_48k(fake, tmp_path):
     src = tmp_path / "in.wav"
@@ -142,6 +154,7 @@ async def test_input_schema_survives_error_wrapper():
 async def test_missing_ffmpeg_message_reaches_client(fake, tmp_path, monkeypatch):
     monkeypatch.delenv("AUDIO_STUDIO_FFMPEG", raising=False)
     monkeypatch.setattr(post.shutil, "which", lambda _: None)
+    monkeypatch.setattr(post, "_FFMPEG_GUESSES", ())
     src = tmp_path / "in.wav"
     post.write(src, sine(1.0), 44100, "wav")
     with pytest.raises(AssertionError, match="ffmpeg not found"):
@@ -230,3 +243,63 @@ async def test_sidecars_are_utf8_whatever_the_locale(fake):
     p = await call("process_audio", {"input_audio": r["candidates"][0]["path"], "sample_rate": 48000})
     meta = json.loads(Path(p["metadata"]).read_bytes().decode("utf-8"))
     assert meta["source"]["original_idea"] == idea and any("→" in s for s in meta["steps"])
+
+
+@pytest.fixture
+def two_models(fake, monkeypatch):
+    monkeypatch.setattr(fake, "model_names", lambda: ("medium", "sm-sfx"))
+    limits = {None: ("medium + same-l", 60.0), "medium": ("medium + same-l", 60.0), "sm-sfx": ("sm-sfx + same-s", 2.0)}
+    monkeypatch.setattr(fake, "model_info", lambda model: limits[model])
+    original = fake._generate
+
+    def generate(seeds, req):
+        res = original(seeds, req)
+        res.model_label = limits[req.model][0]
+        return res
+
+    monkeypatch.setattr(fake, "_generate", generate)
+    return fake
+
+
+async def test_a_call_can_pick_a_smaller_model(two_models):
+    r = await call("generate_audio", {"prompt": "door", "audio_type": "sfx", "duration_seconds": 5,
+                                      "seed": 1, "model": "sm-sfx"})
+    assert two_models.requests[-1][1].model == "sm-sfx"
+    assert r["model"] == "sm-sfx + same-s" and r["seconds"] == 2.0, "clamped to the small model's limit"
+    meta = json.loads(Path(r["candidates"][0]["metadata"]).read_text(encoding="utf-8"))
+    assert meta["model"] == "sm-sfx + same-s"
+    default = await call("generate_audio", {"prompt": "door", "duration_seconds": 1, "seed": 1})
+    assert two_models.requests[-1][1].model is None and default["model"] == "medium + same-l"
+
+
+async def test_an_unknown_model_is_refused(fake):
+    with pytest.raises(AssertionError, match="not available"):
+        await call("generate_audio", {"prompt": "x", "duration_seconds": 1, "model": "sm-music"})
+
+
+async def test_prompt_and_seed_are_embedded_in_the_files(fake, tmp_path):
+    r = await call("generate_audio", {"prompt": "Warm pad", "duration_seconds": 1, "seed": 11,
+                                      "title": "Pad"})
+    path = r["candidates"][0]["path"]
+    tags = post.read_tags(path)
+    assert tags["title"] == "Pad" and tags["genre"] == "Music"
+    assert "Warm pad" in tags["comment"] and "seed 11" in tags["comment"] and "fake-model" in tags["comment"]
+    out = await call("process_audio", {"input_audio": path, "format": "flac", "sample_rate": 44100,
+                                       "normalize": "peak"})
+    exported = post.read_tags(out["path"])
+    assert exported["title"] == "Pad" and "seed 11" in exported["comment"]
+    assert "export: peak normalize" in exported["comment"]
+
+
+@pytest.mark.skipif("MP3" not in sf.available_formats() or shutil.which("ffmpeg") is None,
+                    reason="needs libsndfile MP3 and ffmpeg")
+async def test_mp3_exports_keep_the_comment(fake):
+    r = await call("generate_audio", {"prompt": "Warm pad", "duration_seconds": 1, "seed": 4})
+    out = await call("process_audio", {"input_audio": r["candidates"][0]["path"], "format": "mp3",
+                                       "sample_rate": 44100})
+    import subprocess
+    probe = subprocess.run(["ffprobe", "-v", "quiet", "-show_entries", "format_tags=comment",
+                            "-of", "default=nw=1:nk=1", out["path"]], capture_output=True, text=True, check=False)
+    assert "seed 4" in probe.stdout
+    audio, sr = post.read(out["path"])
+    assert sr == 44100 and audio.shape[1] > 0

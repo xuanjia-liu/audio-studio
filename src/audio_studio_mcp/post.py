@@ -57,19 +57,62 @@ def read(path: str | Path) -> tuple[np.ndarray, int]:
     return np.ascontiguousarray(data.T), int(sr)
 
 
-def write(path: Path, audio: np.ndarray, sr: int, fmt: str, ogg_quality: float = 0.6) -> None:
-    data = np.clip(audio, -1.0, 1.0).T
-    if fmt == "wav":
-        sf.write(str(path), data, sr, format="WAV", subtype="PCM_24")
-    elif fmt == "wav16":
-        sf.write(str(path), data, sr, format="WAV", subtype="PCM_16")
-    elif fmt == "flac":
-        sf.write(str(path), data, sr, format="FLAC", subtype="PCM_24")
-    elif fmt == "ogg":
-        sf.write(str(path), data, sr, format="OGG", subtype="VORBIS",
-                 compression_level=float(np.clip(1.0 - ogg_quality, 0.0, 1.0)))
-    else:
+# Tags libsndfile writes into the file itself: LIST/INFO in WAV, Vorbis comments
+# in FLAC and OGG, ID3 in MP3 (where it drops "comment"; ffmpeg adds it, see below).
+TAG_KEYS = ("title", "artist", "album", "comment", "date", "genre", "copyright")
+
+_FORMATS = {
+    "wav": {"format": "WAV", "subtype": "PCM_24"},
+    "wav16": {"format": "WAV", "subtype": "PCM_16"},
+    "flac": {"format": "FLAC", "subtype": "PCM_24"},
+    "ogg": {"format": "OGG", "subtype": "VORBIS"},
+    # 0.0 is the highest VBR setting libsndfile accepts for LAME.
+    "mp3": {"format": "MP3", "subtype": "MPEG_LAYER_III", "bitrate_mode": "VARIABLE", "compression_level": 0.0},
+}
+
+
+def write(path: Path, audio: np.ndarray, sr: int, fmt: str, ogg_quality: float = 0.6,
+          tags: dict | None = None) -> None:
+    """Write (channels, samples) audio, with `tags` embedded in the file where the format allows."""
+    if fmt not in _FORMATS:
         raise ValueError(f"unknown format {fmt}")
+    options = dict(_FORMATS[fmt])
+    if fmt == "ogg":
+        options["compression_level"] = float(np.clip(1.0 - ogg_quality, 0.0, 1.0))
+    data = np.clip(audio, -1.0, 1.0).T
+    clean = {key: str(value)[:2000] for key, value in (tags or {}).items()
+             if key in TAG_KEYS and value not in (None, "")}
+    with sf.SoundFile(str(path), "w", sr, data.shape[1], **options) as handle:
+        # Tags go in before the first frame; FLAC and OGG write them in the header.
+        for key, value in clean.items():
+            try:
+                setattr(handle, key, value)
+            except (RuntimeError, sf.SoundFileError, ValueError):
+                pass
+        handle.write(data)
+    if fmt == "mp3" and clean.get("comment"):
+        _mp3_comment(path, clean["comment"])
+
+
+def _mp3_comment(path: Path, comment: str) -> None:
+    """libsndfile drops an MP3's comment; ffmpeg can add it without re-encoding."""
+    exe = _ffmpeg_bin()
+    if not exe:
+        return
+    tmp = path.with_name(f".{path.stem}.tagging{path.suffix}")
+    r = subprocess.run([exe, "-hide_banner", "-nostdin", "-y", "-i", str(path), "-map", "0",
+                        "-c", "copy", "-map_metadata", "0", "-metadata", f"comment={comment}",
+                        "-id3v2_version", "3", str(tmp)], capture_output=True, text=True, check=False)
+    if r.returncode == 0 and tmp.is_file():
+        os.replace(tmp, path)
+    else:
+        tmp.unlink(missing_ok=True)
+
+
+def read_tags(path: str | Path) -> dict:
+    """The embedded tags libsndfile can read back."""
+    with sf.SoundFile(str(path)) as handle:
+        return {key: getattr(handle, key) for key in TAG_KEYS if getattr(handle, key, "")}
 
 
 def write_sidecar(audio_path: Path, meta: dict) -> Path:
@@ -80,8 +123,8 @@ def write_sidecar(audio_path: Path, meta: dict) -> Path:
 
 # ── edits ────────────────────────────────────────────────────────────────────
 def trim(audio: np.ndarray, sr: int, start: float, end: float | None) -> np.ndarray:
-    s = max(0, int(round(start * sr)))
-    e = audio.shape[-1] if end is None else min(audio.shape[-1], int(round(end * sr)))
+    s = max(0, round(start * sr))
+    e = audio.shape[-1] if end is None else min(audio.shape[-1], round(end * sr))
     if e <= s:
         raise ValueError(f"empty trim range {start}–{end}s")
     return audio[:, s:e]
@@ -152,17 +195,46 @@ def to_mono(audio: np.ndarray) -> np.ndarray:
 
 
 # ── ffmpeg: resample + loudness ──────────────────────────────────────────────
+# The Mac app's process path is only /usr/bin:/bin, so Homebrew ffmpeg is missed.
+_FFMPEG_GUESSES = ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
+
+
+def _ffmpeg_bin() -> str | None:
+    chosen = os.environ.get("AUDIO_STUDIO_FFMPEG")
+    if chosen:
+        return chosen
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for candidate in _FFMPEG_GUESSES:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def _ffmpeg(args: list[str]) -> str:
-    exe = os.environ.get("AUDIO_STUDIO_FFMPEG") or shutil.which("ffmpeg")
+    exe = _ffmpeg_bin()
     if not exe:
         raise RuntimeError("ffmpeg not found: install it (macOS: brew install ffmpeg, "
                            "Windows: winget install ffmpeg) or set AUDIO_STUDIO_FFMPEG. "
                            "Needed for resampling and loudness.")
     r = subprocess.run([exe, "-hide_banner", "-nostdin", "-y", *args],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, check=False)
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {r.stderr[-800:]}")
     return r.stderr
+
+
+def decode(path: str | Path) -> tuple[np.ndarray, int]:
+    """Read any audio soundfile reads, or else anything ffmpeg decodes (m4a, aac, opus…)."""
+    try:
+        return read(path)
+    except (sf.LibsndfileError, RuntimeError, TypeError):
+        pass
+    with tempfile.TemporaryDirectory() as td:
+        dst = Path(td) / "decoded.wav"
+        _ffmpeg(["-i", str(path), "-vn", "-c:a", "pcm_f32le", str(dst)])
+        return read(dst)
 
 
 def ffmpeg_process(audio: np.ndarray, sr: int, out_sr: int,
@@ -180,7 +252,7 @@ def ffmpeg_process(audio: np.ndarray, sr: int, out_sr: int,
             # by the caller's peak_ceiling step.
             base = f"loudnorm=I={target_lufs}:TP={max(-9.0, true_peak_db)}:LRA=20"
             err = _ffmpeg(["-i", str(src), "-af", base + ":print_format=json", "-f", "null", "-"])
-            m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", err, re.S)
+            m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", err, re.DOTALL)
             if not m:
                 raise RuntimeError("loudnorm analysis produced no stats")
             st = json.loads(m.group(0))
@@ -192,7 +264,7 @@ def ffmpeg_process(audio: np.ndarray, sr: int, out_sr: int,
                      resample]
         err = _ffmpeg(["-i", str(src), "-af", ",".join(chain), "-c:a", "pcm_f32le", str(dst)])
         if target_lufs is not None:
-            m = re.search(r"\{[^{}]*\"output_i\"[^{}]*\}", err, re.S)
+            m = re.search(r"\{[^{}]*\"output_i\"[^{}]*\}", err, re.DOTALL)
             if m:
                 st = json.loads(m.group(0))
                 info["output_lufs"] = round(float(st["output_i"]), 2)

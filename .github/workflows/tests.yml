@@ -23,4 +23,7 @@ jobs:
           elif [ "$RUNNER_OS" = "Windows" ]; then choco install ffmpeg -y --no-progress
           else sudo apt-get update && sudo apt-get install -y ffmpeg; fi
       - run: uv sync
+      - name: Lint
+        if: runner.os == 'Linux'
+        run: uv run ruff check
       - run: uv run pytest -v

@@ -91,5 +91,5 @@ def test_unload(backend):
 
 
 def test_bad_dir_and_model(tmp_path):
-    with pytest.raises(RuntimeError, match="install.sh"):
+    with pytest.raises(RuntimeError, match=r"install\.sh"):
         SA3MLXBackend(upstream_dir=tmp_path / "missing")

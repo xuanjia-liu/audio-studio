@@ -1,4 +1,4 @@
-"""End-to-end test against the real model, over stdio like an MCP client.
+r"""End-to-end test against the real model, over stdio like an MCP client.
 
 Usage: .venv/bin/python scripts/smoke_test.py [--out DIR]
        (Windows: .venv\Scripts\python scripts\smoke_test.py)
@@ -37,7 +37,7 @@ async def run(out_dir: Path) -> None:
     async with Client(params, read_timeout_seconds=900) as c:
         tools = sorted(t.name for t in (await c.list_tools()).tools)
         print("tools:", tools)
-        assert tools == ["edit_audio", "generate_audio", "process_audio", "unload_models"], tools
+        assert tools == ["edit_audio", "generate_audio", "generate_song", "process_audio", "unload_models"], tools
 
         sfx = await call(c, "generate_audio", {
             "audio_type": "sfx", "duration_seconds": 3, "variations": 2, "seed": 42,

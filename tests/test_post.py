@@ -2,8 +2,10 @@ import shutil
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from audio_studio_mcp import post
+
 from conftest import sine
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
@@ -59,7 +61,11 @@ def test_to_mono():
     assert post.to_mono(sine()).shape[0] == 1
 
 
-@pytest.mark.parametrize("fmt,ext", [("wav", ".wav"), ("flac", ".flac"), ("ogg", ".ogg")])
+needs_mp3 = pytest.mark.skipif("MP3" not in sf.available_formats(), reason="libsndfile without MP3")
+
+
+@pytest.mark.parametrize("fmt,ext", [("wav", ".wav"), ("flac", ".flac"), ("ogg", ".ogg"),
+                                     pytest.param("mp3", ".mp3", marks=needs_mp3)])
 def test_write_read_roundtrip(tmp_path, fmt, ext):
     path = tmp_path / f"x{ext}"
     post.write(path, sine(0.5), 44100, fmt)
@@ -77,7 +83,7 @@ def test_ffmpeg_resample():
 
 @needs_ffmpeg
 def test_ffmpeg_loudness():
-    out, info = post.ffmpeg_process(sine(5.0, amp=0.05), 44100, 48000, -16.0, -1.0)
+    _, info = post.ffmpeg_process(sine(5.0, amp=0.05), 44100, 48000, -16.0, -1.0)
     assert info["output_lufs"] == pytest.approx(-16.0, abs=1.0)
 
 

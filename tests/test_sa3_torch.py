@@ -131,7 +131,7 @@ def test_unload_frees_cuda_cache(backend):
 
 
 def test_bad_dir_and_model(upstream, tmp_path):
-    with pytest.raises(RuntimeError, match="install.ps1"):
+    with pytest.raises(RuntimeError, match=r"install\.ps1"):
         SA3TorchBackend(upstream_dir=tmp_path / "missing")
     with pytest.raises(RuntimeError, match="AUDIO_STUDIO_SA3_MODEL"):
         SA3TorchBackend(upstream_dir=upstream, model="large")

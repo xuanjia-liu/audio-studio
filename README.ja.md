@@ -69,6 +69,17 @@ flowchart LR
 
 ## 🚀 クイックスタート
 
+### Claude Code プラグイン（macOS・Apple Silicon）
+
+プラグインはサーバーを登録し、セッション開始時にエンジンがインストール済みかを確認し、`/audio-studio:setup` と `/audio-studio:desk` を追加します。
+
+```bash
+claude plugin marketplace add xuanjia-liu/audio-studio
+claude plugin install audio-studio@audio-studio-mcp
+```
+
+インストール後、Claude Code で `/audio-studio:setup` を実行してください。このリポジトリを `~/audio-studio-mcp` に clone して `install.sh` を実行し（動作要件は下の macOS と同じです）、再接続のタイミングを案内します。すでにあるインストールを使う場合は、`~/.claude/settings.json` の `env` に `AUDIO_STUDIO_HOME` を絶対パスで設定します。Windows では下の手動インストールを使ってください。詳しくは [plugin/README.md](plugin/README.md)（英語）を参照してください。
+
 ### macOS（Apple Silicon）
 
 **動作要件：**
@@ -78,8 +89,8 @@ flowchart LR
 - `git` と [`ffmpeg`](https://ffmpeg.org)（`brew install ffmpeg`）
 
 ```bash
-git clone https://github.com/kanaworksai-hue/audio-studio-mcp.git
-cd audio-studio-mcp
+git clone https://github.com/xuanjia-liu/audio-studio.git
+cd audio-studio
 ./install.sh
 ```
 
@@ -106,8 +117,8 @@ claude mcp add --scope user audio-studio -- /path/to/audio-studio-mcp/.venv/bin/
 - 無料の [Hugging Face](https://huggingface.co) アカウント。PyTorch 版の重みは利用規約への同意が必要です。[stabilityai/stable-audio-3-medium](https://huggingface.co/stabilityai/stable-audio-3-medium) を開き、一度ライセンスに同意してください
 
 ```powershell
-git clone https://github.com/kanaworksai-hue/audio-studio-mcp.git
-cd audio-studio-mcp
+git clone https://github.com/xuanjia-liu/audio-studio.git
+cd audio-studio
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
@@ -151,7 +162,7 @@ macOS ではダウンロードにログインは不要で、`hf auth login` で�
 
 > [!TIP]
 > **エージェントにインストールを任せる。** Claude Code に次の文を貼り付けてください：
-> *「https://github.com/kanaworksai-hue/audio-studio-mcp の README（AI エージェント向けの注意も含めて）に従ってインストールし、MCP サーバーとして登録して。」*
+> *「https://github.com/xuanjia-liu/audio-studio の README（AI エージェント向けの注意も含めて）に従ってインストールし、MCP サーバーとして登録して。」*
 >
 > **AI エージェント向けの注意（Windows のみ。macOS はログイン不要）：** 重みは利用規約への同意が必要で、ユーザー本人の Hugging Face ログインが要ります。
 > - 重みをダウンロードする前に `hf auth whoami` でログイン状態を確認してください（インストーラーを一度実行した後は `.venv\Scripts\hf.exe auth whoami`）。`install.ps1` も確認し、未ログインなら `ACTION NEEDED` を表示して止まります。
@@ -170,7 +181,8 @@ macOS ではダウンロードにログインは不要で、`hf auth login` で�
 |---|---|
 | `generate_audio` | テキストから BGM、楽器ループ／ステム、効果音を生成。1 回で 1〜4 候補、`bpm` と効果音用の構造化フィールドに対応 |
 | `edit_audio` | `variation`（全体のスタイル変換）、`inpaint`（指定区間を再生成）、`continue`（延長）。1〜4 候補 |
-| `process_audio` | トリミング → 無音カット → モノラル化 → リサンプリング／ラウドネス → シームレスループ → フェード → ピーク正規化または上限 → WAV / OGG / FLAC。元ファイルは変更しません |
+| `process_audio` | トリミング → 無音カット → モノラル化 → リサンプリング／ラウドネス → シームレスループ → フェード → ピーク正規化または上限 → WAV / OGG / FLAC / MP3。元ファイルは変更しません |
+| `generate_song` | ACE-Step 1.5 で歌声と歌詞のある曲（またはインスト）を生成。10 秒〜10 分、50 以上の言語。ACE-Step のインストールが必要 |
 | `unload_models` | モデルが使っているメモリをすぐ解放 |
 
 <details>
@@ -183,6 +195,49 @@ macOS ではダウンロードにログインは不要で、`hf auth login` で�
 - **`process_audio` の正規化**：効果音には `peak` がよく使われます。`loudness` は目標 LUFS に合わせます。目安は配信・動画 −14、ゲーム BGM −16、放送 −23 です。
 
 生成ファイルは 44.1 kHz 24-bit ステレオ WAV で、このフォルダの `outputs/` に保存され、それぞれ隣に `<ファイル名>.json` が付きます。後処理したファイルには、元の生成情報が `source` として残ります。
+
+プロンプト・シード・モデルは各ファイル自体のタグ（WAV INFO、FLAC と OGG のコメント、MP3 の ID3）にも書き込まれるので、音声だけをゲームエンジンや編集ソフトにコピーしても残ります。MP3 のコメントタグには ffmpeg が必要です。
+
+- **`model`**（generate と edit）：その呼び出しだけ `medium`・`sm-music`・`sm-sfx` を使います。小さいモデルは数倍速く、下書きに向いています（最大 120 秒）。同じシードでもモデルが違えば別の音になります。まだディスクにない重みは初回に自動でダウンロードされます（macOS で各 約 1.3 GB）。
+</details>
+
+## 🎛️ スタジオデスクと Mac アプリ
+
+MCP ツールのほかに、チャットクライアントなしで生成・試聴・編集・書き出しができるブラウザ用の小さなスタジオがあります。同じツールを使い、同じ `outputs/` フォルダに書き込みます。
+
+```bash
+.venv/bin/audio-studio-mcp --ui            # http://127.0.0.1:8787/ を開きます
+.venv/bin/audio-studio-mcp --ui 8790 --no-browser
+```
+
+Mac ではネイティブのウィンドウにできます。ビルドには Xcode Command Line Tools と macOS 14 以降が必要です。
+
+```bash
+macos/build-app.sh                         # このフォルダに「Audio Studio.app」を作成
+open "Audio Studio.app"                     # または「Open Audio Studio.command」をダブルクリック
+```
+
+アプリは 8787〜8796 の空いているポートでスタジオを起動し、終了時に停止します。すでにスタジオが動いている場合はそれを使い、終了しても止めません。書き出しと保存は macOS の保存パネルで行います。サーバーのログは `~/Library/Logs/Audio Studio.log` にあります。
+
+スタジオは `127.0.0.1` でのみ待ち受け、ほかのサイトからのリクエストは拒否します。ブラウザで開いている Web ページから操作されることはありません。1 つのプロセスでは `--ui` と `--http` のどちらか一方だけを使ってください。
+
+<details>
+<summary><b>デスクでできること</b></summary>
+
+- **1 回のリクエストのテイクはまとめて表示します。** A〜D のボタンか 1〜4 キーで切り替えられ、再生位置はそのままなので聴き比べができます。
+- **Remix**は、テイクのプロンプト・種類・長さ・テンポ・設定をコンポーザーに読み込みます。「Same seed」にチェックすると同じテイクをもう一度作れます。
+- リールの**名前変更・スター・検索・絞り込み**ができます。「Move to Trash」は表示されるメッセージから取り消せます。「Keep only B」は同じリクエストのほかのテイクを片付けます。
+- **進捗**は実行中のテイクと、ウォームな実行を一度計測したあとはおおよその残り時間を表示します。複数テイクのときは今のテイクのあとで止め、できた分を残せます。
+- **プロンプトの補助:** 単語数、歌声に関する語や英語以外のプロンプトへの注意、モデルが実際に読むテキストを表示します。
+- **書き出しプリセット**（ゲーム効果音・ゲームループ・動画）。前回の設定を覚えています。「Hear the seam」で、書き出す前にループの終わりから頭へのつながりを確認できます。
+- **読み込み:** 読み込みボタンか、リールへのドロップで WAV・FLAC・OGG・MP3・AIFF・M4A などを取り込めます。WAV・FLAC・OGG・MP3 はそのまま、ほかの形式は WAV になります。取り込んだ音声も、ほかのテイクと同じように延長・リスタイル・部分再生成・書き出しができます。
+- **下書き:** 「Draft」をオンにすると、種類に合った小さいモデルで生成します（数倍速い）。下書きの「Make final」から、フルモデルで新しいテイクを作るか、「Keep this shape」で下書きの形を保ったままフルモデルでリスタイルできます。
+- **曲:** 「Song」タブで ACE-Step 1.5（MIT ライセンス）による歌入りの曲を作れます。スタイルを書き、`[verse]` / `[chorus]` タグ付きの歌詞を入れるか、空にしてインストにし、言語を選ぶか自動判定にします。しばらく使っていなかった後の最初の曲はモデルの読み込みに約 1 分かかり、その後 30 秒の曲は M シリーズの Mac で約 20 秒です。「Write lyrics」は ACE-Step のプランナーで歌詞を下書きします（「Xmas」のような短いアイデアなら、スタイルも詳しくします）。セクションタグのない歌詞には `[verse]` タグが付きます。タグ付きの歌詞のほうがずっと確実に歌われるためです。また 30 秒より短い曲は、歌が始まる前に終わりがちです。
+- **モデル:** 「Settings > Models」で各モデルのダウンロード・確認・削除ができます。Stable Audio 3 medium（6.9 GB、必須）、2 つの小さい下書き用モデル（各 1.4 GB、一部のファイルを共有）、ACE-Step 1.5（ランタイム、turbo レンダラー、1.7B ソングプランナー込みで約 11 GB）。曲には、より速い 0.6B プランナー（1.4 GB）や、より大きい XL turbo レンダラー（20 GB、約 10 倍遅い）も使えます。「Use」でどれを使うか選べます。ダウンロードは進捗を表示し、止めても続きから再開し、1 つずつ実行されます。medium を削除すると、もう一度ダウンロードするまで生成できなくなります。削除前にデスクが警告します。
+- **プロンプトライブラリ:** プロンプト下の「Save」か、テイクのメニューの「Save prompt…」で、名前・タグ・必要ならシードと一緒に保存します。「Library」から開き、検索やタグで絞り込み、JSON ファイルとして書き出し・読み込みして共有できます。ライブラリはすべてのプロジェクトで共通です。
+- **ライト／ダーク**はシステムに合わせます。Mac アプリはバックグラウンドでテイクが終わると通知と Dock のバッジで知らせます。
+
+キー: <kbd>Space</kbd> 再生／一時停止、<kbd>↑</kbd> <kbd>↓</kbd> テイク間の移動、<kbd>1</kbd>〜<kbd>4</kbd> テイクの選択、<kbd>S</kbd> スター、<kbd>L</kbd> ループ再生、<kbd>/</kbd> 検索、<kbd>⌘</kbd><kbd>↩</kbd> 生成。
 </details>
 
 ## ⚙️ 設定
@@ -200,6 +255,8 @@ macOS ではダウンロードにログインは不要で、`hf auth login` で�
 | `AUDIO_STUDIO_SA3_DIR` | `<repo>/vendor/stable-audio-3` | 別の stable-audio-3 チェックアウトを使う |
 | `AUDIO_STUDIO_BACKEND` | `auto` | `auto`、`sa3-mlx`（Apple Silicon）、`sa3-torch`（PyTorch、NVIDIA） |
 | `AUDIO_STUDIO_FFMPEG` | `PATH` 上の `ffmpeg` | ffmpeg のパス |
+| `AUDIO_STUDIO_ACE_DIR` | `<repo>/vendor/ace-step` | ACE-Step 1.5 本体・Python 環境・重みの置き場所 |
+| `AUDIO_STUDIO_LIBRARY` | アプリデータのフォルダ | スタジオデスクのプロンプトライブラリのファイル。macOS: `~/Library/Application Support/Audio Studio/prompts.json` |
 
 `claude mcp add ... -e 名前=値` で渡すか、クライアント設定の `env` に書きます。
 </details>
@@ -321,6 +378,7 @@ Audio Studio で作った音を実際に使ってもらえたなら、[リポジ
 
 ```bash
 uv run pytest                              # オフラインテスト（モデル不要）
+uv run ruff check                          # lint
 .venv/bin/python scripts/smoke_test.py     # 実モデルでのエンドツーエンドテスト（M1 で約 30 秒）
 ```
 
@@ -329,6 +387,8 @@ Windows では `.venv\Scripts\python scripts\smoke_test.py`（RTX 3060 で約 45
 ```
 src/audio_studio_mcp/
   server.py            MCP ツール（バックエンド非依存）
+  studio.py            スタジオデスクのサーバー（--ui）
+  ui/                  スタジオデスクのページ・スクリプト・スタイル・同梱フォント
   prompts.py           プロンプトの組み立てと、クライアントに送る説明
   post.py              後処理と書き出し
   backends/base.py     バックエンドのインターフェース

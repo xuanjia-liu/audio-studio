@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Audio Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e3e8ee'/%3E%3Ccircle cx='10' cy='16' r='3.2' fill='%23cb473d'/%3E%3Crect x='15.1' y='13.4' width='1.7' height='5.2' rx='.85' fill='%232e3642'/%3E%3Crect x='17.8' y='10.6' width='1.7' height='10.8' rx='.85' fill='%232e3642'/%3E%3Crect x='20.5' y='8.2' width='1.7' height='15.6' rx='.85' fill='%232e3642'/%3E%3Crect x='23.2' y='11.6' width='1.7' height='8.8' rx='.85' fill='%232e3642'/%3E%3Crect x='25.9' y='13.8' width='1.7' height='4.4' rx='.85' fill='%232e3642'/%3E%3C/svg%3E">
+  <script>
+    try {
+      const theme = JSON.parse(localStorage.getItem("audio-studio-theme") || "null");
+      if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+    } catch { /* no storage: follow the system */ }
+  </script>
+  <link rel="stylesheet" href="/static/studio.css?v=52">
+</head>
+<body>
+  <form class="stage" id="sheet" autocomplete="off">
+    <section class="reel" aria-labelledby="reel-title">
+      <header class="reel-head">
+        <h1 class="brand" id="reel-title"><span class="brand-dot" aria-hidden="true"></span>Audio Studio</h1>
+      </header>
+
+      <div class="reel-bar">
+        <label class="search">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="m10.2 10.2 3.2 3.2"/></svg>
+          <span class="sr-only">Search takes</span>
+          <input id="search" type="search" placeholder="Search" spellcheck="false">
+          <kbd class="key-hint" aria-hidden="true">/</kbd>
+        </label>
+        <div class="seg filter" id="filter" role="group" aria-label="Show">
+          <button type="button" data-filter="all" class="is-on" aria-pressed="true">All</button>
+          <button type="button" data-filter="music" aria-pressed="false">Music</button>
+          <button type="button" data-filter="instrument" aria-pressed="false">Instrument</button>
+          <button type="button" data-filter="sfx" aria-pressed="false">Effect</button>
+          <button type="button" data-filter="song" aria-pressed="false">Song</button>
+          <button type="button" data-filter="starred" aria-pressed="false" aria-label="Starred"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="m8 2.4 1.7 3.5 3.8.5-2.8 2.6.7 3.8L8 11l-3.4 1.8.7-3.8-2.8-2.6 3.8-.5z"/></svg><span class="filter-text">Starred</span></button>
+        </div>
+        <p class="reel-count" id="reel-count"></p>
+        <button class="dl-pill" id="dl-pill" type="button" hidden title="Model download in progress">
+          <span class="dl-ring" id="dl-ring" aria-hidden="true"></span>
+          <span id="dl-text">0%</span>
+        </button>
+        <button class="settings-toggle" id="import-btn" type="button" title="Import audio (or drop files on the reel)">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M8 10V2.8M5.2 5.4 8 2.6l2.8 2.8M2.8 10.6v1.6c0 .7.5 1.2 1.2 1.2h8c.7 0 1.2-.5 1.2-1.2v-1.6"/></svg>
+          <span class="sr-only">Import audio</span>
+        </button>
+        <input type="file" id="import-file" accept="audio/*,.wav,.flac,.ogg,.oga,.mp3,.aif,.aiff,.aifc,.caf,.m4a,.aac,.opus,.w64" multiple hidden>
+        <button class="settings-toggle" id="settings-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-pop" title="Settings">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M2.6 4.6h5.2M11.4 4.6h2M2.6 11.4h2M8.2 11.4h5.2"/><circle cx="9.6" cy="4.6" r="1.7" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="6.4" cy="11.4" r="1.7" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+          <span class="sr-only">Settings</span>
+          <span class="bulb" id="bulb" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div class="settings-pop" id="settings-pop" role="dialog" aria-label="Settings" hidden>
+        <section class="set-row">
+          <div class="set-copy">
+            <p class="set-title"><span class="bulb" id="lamp-bulb" aria-hidden="true"></span><span id="lamp-label">Checking the model…</span></p>
+            <p class="set-sub" id="lamp-sub"></p>
+          </div>
+          <button class="quiet set-action" id="sleep" type="button" title="Unload the model to free memory. It loads again with the next take."><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M9.1 2.6a4.7 4.7 0 1 0 4.1 7.2 3.8 3.8 0 1 1-4.1-7.2z"/></svg>Free memory</button>
+        </section>
+        <section class="set-row">
+          <div class="set-copy">
+            <p class="set-title">Output folder</p>
+            <p class="set-sub set-path" id="out-dir"></p>
+          </div>
+          <button class="quiet set-action" id="show-folder" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M2.2 5.6V12h11.6V6.6H7.3L6.1 5.2H2.2v.4z"/></svg><span id="show-folder-label">Open</span></button>
+        </section>
+        <section class="set-row">
+          <div class="set-copy">
+            <p class="set-title">Models</p>
+            <p class="set-sub" id="models-sub">Download, use or delete models.</p>
+          </div>
+          <button class="quiet set-action" id="open-models" type="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 2.2 13.2 5v6L8 13.8 2.8 11V5zM2.8 5 8 7.8 13.2 5M8 7.8v6"/></svg>Manage</button>
+        </section>
+        <section class="set-row set-stack">
+          <p class="set-title">Appearance</p>
+          <div class="seg set-seg" id="theme-seg" role="group" aria-label="Appearance">
+            <button type="button" data-theme-choice="system">System</button>
+            <button type="button" data-theme-choice="light">Light</button>
+            <button type="button" data-theme-choice="dark">Dark</button>
+          </div>
+        </section>
+        <section class="set-row set-stack">
+          <p class="set-title">Keys</p>
+          <dl class="keys">
+            <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+            <div><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Previous or next</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Pick a take</dd></div>
+            <div><dt><kbd>S</kbd></dt><dd>Star</dd></div>
+            <div><dt><kbd>L</kbd></dt><dd>Loop playback</dd></div>
+            <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
+            <div><dt><kbd>⌘</kbd><kbd>↩</kbd></dt><dd>Generate</dd></div>
+          </dl>
+        </section>
+      </div>
+
+      <div class="notice" id="medium-missing" hidden>
+        <p><b>The main model is not installed.</b> Generating, editing and remixing need Stable Audio 3 medium.</p>
+        <button class="cut notice-action" id="medium-download" type="button">Download</button>
+      </div>
+
+      <div class="job" id="job" hidden>
+        <span class="job-dot" aria-hidden="true"></span>
+        <div class="job-copy">
+          <p class="job-label" id="job-label">Generating</p>
+          <p class="job-detail" id="job-detail" aria-live="polite"></p>
+        </div>
+        <button class="quiet job-stop" id="job-stop" type="button" hidden><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor"/></svg>Stop after this take</button>
+        <div class="job-bar" aria-hidden="true"><span id="job-fill"></span></div>
+      </div>
+
+      <div id="takes" class="takes"></div>
+      <p class="reel-status sr-only" id="reel-status" aria-live="polite"></p>
+
+      <div class="deck" id="deck" hidden>
+        <button class="deck-play" id="deck-play" type="button" aria-label="Play"></button>
+        <button class="deck-title" id="deck-title" type="button"></button>
+        <span class="deck-time" id="deck-time">0:00</span>
+        <button class="deck-toggle" id="deck-loop" type="button" aria-pressed="false" title="Loop playback (L)"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M3.2 7.4V6.6a2 2 0 0 1 2-2h7.2M10.6 2.8l1.8 1.8-1.8 1.8M12.8 8.6v.8a2 2 0 0 1-2 2H3.6M5.4 13.2l-1.8-1.8 1.8-1.8"/></svg><span class="sr-only">Loop</span></button>
+        <label class="deck-volume">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2.6 6.2h2.2L8 3.4v9.2L4.8 9.8H2.6z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M10.4 5.8a3 3 0 0 1 0 4.4M12.2 4.2a5.4 5.4 0 0 1 0 7.6"/></svg>
+          <span class="sr-only">Volume</span>
+          <input id="deck-volume" type="range" min="0" max="1" step="0.01" value="1">
+        </label>
+      </div>
+
+      <div class="drop-zone" id="drop-zone" hidden>
+        <div class="drop-card">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M8 10V2.8M5.2 5.4 8 2.6l2.8 2.8M2.8 10.6v1.6c0 .7.5 1.2 1.2 1.2h8c.7 0 1.2-.5 1.2-1.2v-1.6"/></svg>
+          <p class="drop-title">Drop audio to import</p>
+          <p class="drop-sub">WAV, FLAC, OGG and MP3 stay as they are. Other formats become WAV.</p>
+        </div>
+      </div>
+
+      <div class="toast" id="toast" role="status" hidden>
+        <span id="toast-text"></span>
+        <button class="toast-action" id="toast-action" type="button" hidden></button>
+      </div>
+    </section>
+
+    <div class="dock">
+      <header class="topbar">
+        <fieldset class="types">
+          <legend class="sr-only">Kind</legend>
+          <label><input type="radio" name="audio_type" value="music" checked> Music</label>
+          <label><input type="radio" name="audio_type" value="instrument"> Instrument</label>
+          <label><input type="radio" name="audio_type" value="sfx"> Effect</label>
+          <label><input type="radio" name="audio_type" value="song"> Song</label>
+          <label><input type="radio" name="audio_type" value="raw"> Raw</label>
+        </fieldset>
+        <button class="quiet ideas-toggle" id="ideas-toggle" type="button" aria-expanded="false" aria-controls="ideas-pop" title="Library: saved prompts and ideas"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4.2 2.6h7.6v10.8L8 10.8l-3.8 2.6z"/></svg><span class="sr-only">Library</span></button>
+      </header>
+
+      <div class="ideas-pop" id="ideas-pop" role="dialog" aria-label="Library" hidden>
+        <div class="lib-head">
+          <div class="seg lib-tabs" id="lib-tabs" role="group" aria-label="Library">
+            <button type="button" data-tab="saved">Saved</button>
+            <button type="button" data-tab="ideas">Ideas</button>
+          </div>
+          <label class="lib-search">
+            <span class="sr-only">Search saved prompts</span>
+            <input type="search" id="lib-search" placeholder="Search" spellcheck="false">
+          </label>
+        </div>
+        <div class="lib-tags" id="lib-tags"></div>
+        <div class="lib-body" id="lib-body"></div>
+        <div class="lib-foot" id="lib-foot">
+          <p class="lib-count" id="lib-count"></p>
+          <button class="quiet" id="lib-import" type="button">Import…</button>
+          <button class="quiet" id="lib-export" type="button">Export</button>
+          <input type="file" id="lib-file" accept="application/json,.json" hidden>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="remix-note" id="remix-note" hidden>
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M2.4 4.8h2.2c1.8 0 2.6 1 3.4 3.2s1.6 3.2 3.4 3.2h2.2M11.8 9.6l1.8 1.6-1.8 1.6M2.4 11.2h2.2c1 0 1.6-.3 2.1-.9M9.3 5.7c.5-.6 1.1-.9 2.1-.9h2.2M11.8 3.2l1.8 1.6-1.8 1.6"/></svg>
+          <span class="remix-text"><span id="remix-prefix">Remix of</span> <b id="remix-name"></b></span>
+          <label class="remix-seed"><input type="checkbox" id="remix-seed"> Same seed</label>
+          <button class="icon-btn" id="remix-clear" type="button" aria-label="Stop remixing"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></svg></button>
+        </div>
+
+        <div class="prompt-box">
+          <label class="field prompt-field">
+            <span class="sr-only">Prompt</span>
+            <textarea class="prompt" name="prompt" rows="3" placeholder="Describe the track. Genre, instruments, rhythm, mood."></textarea>
+          </label>
+          <div class="prompt-foot">
+            <p class="prompt-hint" id="prompt-hint">English, one or two sentences.</p>
+            <p class="word-count" id="word-count" aria-live="polite"></p>
+            <button class="reads-toggle" id="save-prompt" type="button" title="Save this prompt to the library">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4.2 2.6h7.6v10.8L8 10.8l-3.8 2.6z"/></svg>
+              <span>Save</span>
+            </button>
+            <button class="reads-toggle" id="reads-toggle" type="button" aria-expanded="false" aria-controls="model-reads" title="Show the exact text the model reads">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+              <span>Preview</span>
+            </button>
+          </div>
+        </div>
+        <div class="model-reads" id="model-reads" hidden>
+          <p class="field-label">The model reads <span class="model-len" id="model-len"></span></p>
+          <p class="model-text" id="model-text"></p>
+        </div>
+        <div class="song-fields" id="song-fields" hidden>
+          <div class="field lyrics-field">
+            <div class="lyrics-head">
+              <label class="field-label" for="lyrics">Lyrics</label>
+              <button class="quiet write-lyrics" id="write-lyrics" type="button" title="Write lyrics from the style above with ACE-Step">
+                <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 2.2 9.5 6.5 13.8 8 9.5 9.5 8 13.8 6.5 9.5 2.2 8 6.5 6.5z"/></svg>Write lyrics
+              </button>
+            </div>
+            <textarea id="lyrics" name="lyrics" rows="4" placeholder="[verse]&#10;Walking home beneath the city lights&#10;[chorus]&#10;…&#10;Leave empty for an instrumental."></textarea>
+          </div>
+          <div class="song-row">
+            <label class="song-check"><input type="checkbox" name="instrumental"> Instrumental</label>
+            <label class="song-lang">
+              <span>Language</span>
+              <select name="vocal_language">
+                <option value="unknown">Detect</option>
+                <option value="en">English</option>
+                <option value="zh">Chinese</option>
+                <option value="yue">Cantonese</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="it">Italian</option>
+                <option value="pt">Portuguese</option>
+                <option value="ru">Russian</option>
+                <option value="ar">Arabic</option>
+                <option value="hi">Hindi</option>
+                <option value="id">Indonesian</option>
+                <option value="th">Thai</option>
+                <option value="vi">Vietnamese</option>
+                <option value="tr">Turkish</option>
+                <option value="nl">Dutch</option>
+                <option value="pl">Polish</option>
+                <option value="sv">Swedish</option>
+              </select>
+            </label>
+          </div>
+          <p class="song-note" id="song-note" hidden>Instrumental is on, so these lyrics will not be sung.</p>
+        </div>
+        <div class="install-card" id="song-install" hidden>
+          <p><b>Songs use ACE-Step 1.5.</b> <span id="song-install-size">It downloads once, about 9 GB with its runtime.</span></p>
+          <button class="cut" id="song-install-btn" type="button">Download</button>
+        </div>
+        <p class="prompt-warn" id="prompt-warn" hidden></p>
+        <div class="starter-chips" id="starter-chips">
+          <p class="field-label">Start from an idea</p>
+          <div class="chips-row" id="chips-row"></div>
+        </div>
+
+        <details class="more" id="more">
+          <summary>Detail settings</summary>
+          <div class="more-body" id="more-body">
+          <section class="sfx-fields" hidden>
+            <div class="sound-head">
+              <h3>Describe the sound</h3>
+              <p>Optional. When these are filled, the sentence above becomes the title.</p>
+            </div>
+            <div class="sound-grid">
+              <label class="field">
+                <span class="field-label">Source</span>
+                <div class="combo" data-combo="sound_source">
+                  <textarea name="sound_source" rows="1" placeholder="What makes the sound" autocomplete="off"></textarea>
+                  <button class="combo-toggle" type="button" tabindex="-1" aria-label="Source options"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4 6.2 8 10.2 12 6.2"/></svg></button>
+                  <div class="combo-menu" role="group" aria-label="Source suggestions"></div>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">Action</span>
+                <div class="combo" data-combo="sound_action">
+                  <textarea name="sound_action" rows="1" placeholder="What it does" autocomplete="off"></textarea>
+                  <button class="combo-toggle" type="button" tabindex="-1" aria-label="Action options"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4 6.2 8 10.2 12 6.2"/></svg></button>
+                  <div class="combo-menu" role="group" aria-label="Action suggestions"></div>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">Material</span>
+                <div class="combo" data-combo="sound_material">
+                  <textarea name="sound_material" rows="1" placeholder="What it is made of" autocomplete="off"></textarea>
+                  <button class="combo-toggle" type="button" tabindex="-1" aria-label="Material options"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4 6.2 8 10.2 12 6.2"/></svg></button>
+                  <div class="combo-menu" role="group" aria-label="Material suggestions"></div>
+                </div>
+              </label>
+              <label class="field">
+                <span class="field-label">Space</span>
+                <div class="combo" data-combo="sound_space">
+                  <textarea name="sound_space" rows="1" placeholder="Where the mic is" autocomplete="off"></textarea>
+                  <button class="combo-toggle" type="button" tabindex="-1" aria-label="Space options"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M4 6.2 8 10.2 12 6.2"/></svg></button>
+                  <div class="combo-menu" role="group" aria-label="Space suggestions"></div>
+                </div>
+              </label>
+            </div>
+          </section>
+          <div class="settings">
+            <label class="field">
+              <span class="field-label">Title</span>
+              <input name="title" type="text" maxlength="80" placeholder="Named from the prompt">
+            </label>
+            <div class="measures">
+              <label class="field">
+                <span class="field-label">Guidance</span>
+                <input name="cfg" type="number" min="0" max="15" step="0.5" value="1">
+              </label>
+              <label class="field">
+                <span class="field-label">Steps</span>
+                <input name="steps" type="number" min="1" max="50" step="1" value="8">
+              </label>
+            </div>
+            <label class="field">
+              <span class="field-label">Avoid</span>
+              <input name="negative_prompt" type="text" placeholder="Only used when guidance is above 1">
+            </label>
+            <p class="settings-note">Guidance 1 and 8 steps are the official settings. Guidance 3–7 follows the prompt more closely and takes about twice as long.</p>
+          </div>
+          </div>
+        </details>
+
+        <div class="cut-bar">
+          <div class="cut-tools">
+            <div class="chip" data-format="seconds" data-empty="0s" data-presets="1,2,4,8,12,20,30,60,120,180" title="Length">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8.2" r="5" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 5.1V8.2l2.2 1.4"/></svg>
+              <button class="chip-face" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Length"><span class="chip-value">20s</span></button>
+              <input class="chip-input" name="duration_seconds" id="duration" type="number" min="0.5" max="380" step="0.5" value="20" aria-label="Length in seconds">
+              <div class="chip-menu" role="group" aria-label="Length presets"></div>
+            </div>
+            <div class="chip" id="bpm-field" data-format="plain" data-empty="BPM" data-presets="70,80,90,100,110,120,140" title="Tempo">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 2.4 3.6 13.2h8.8z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 12.2 11.2 5"/></svg>
+              <button class="chip-face" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Tempo"><span class="chip-value">BPM</span></button>
+              <input class="chip-input" name="bpm" type="number" min="30" max="300" step="1" aria-label="Tempo in BPM">
+              <div class="chip-menu" role="group" aria-label="Tempo presets"></div>
+            </div>
+            <div class="chip" data-format="takes" data-empty="1" data-presets="1,2,3,4" title="Takes per request">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" d="M2.8 6.4h7.4v6.2H2.8z"/><path fill="none" stroke="currentColor" stroke-width="1.4" d="M5.4 6.4V4h7.8v6.2h-2.2"/></svg>
+              <button class="chip-face" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Takes"><span class="chip-value">1 take</span></button>
+              <input class="chip-input" name="variations" type="number" min="1" max="4" step="1" value="1" aria-label="Number of takes">
+              <div class="chip-menu" role="group" aria-label="Number of takes"></div>
+            </div>
+            <div class="chip" id="seed-field" data-format="seed" data-empty="Any seed" data-presets="" title="Seed. Empty picks a new one each time.">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M6 2.6 4.8 13.4M11.2 2.6 10 13.4M2.8 5.8h10.6M2.6 10.2h10.6"/></svg>
+              <button class="chip-face" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Seed"><span class="chip-value">Any seed</span></button>
+              <input class="chip-input" name="seed" type="number" min="-1" step="1" placeholder="Any" aria-label="Seed">
+              <div class="chip-menu" role="group" aria-label="Seed"></div>
+            </div>
+          </div>
+          <div class="cut-actions">
+            <button class="draft-toggle" id="draft-toggle" type="button" aria-pressed="false" hidden
+                    title="Draft with the small model: several times faster and rougher, up to 120 s. Make a final on medium when you like it.">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M9 1.8 3.6 9h4l-.6 5.2L12.4 7h-4z"/></svg>
+              <span>Draft</span>
+            </button>
+            <button class="cut" id="cut" type="submit" title="Generate (⌘↩)">
+              <span class="dot" aria-hidden="true"></span>
+              <span id="cut-label">Generate</span>
+            </button>
+          </div>
+          <p class="draft-note" id="draft-note" hidden></p>
+          <p class="form-error" id="form-error" role="alert"></p>
+        </div>
+      </div>
+    </div>
+  </form>
+  <script src="/static/studio.js?v=52"></script>
+</body>
+</html>

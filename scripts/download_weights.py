@@ -58,7 +58,7 @@ def hf_account() -> str | None:
     from huggingface_hub import whoami
     try:
         return whoami()["name"]
-    except Exception:
+    except Exception:  # noqa: BLE001 - not logged in, offline, or an old hub: no account
         return None
 
 
@@ -102,8 +102,8 @@ def download_torch(names: list[str]) -> int:
             auth_check(repo)
         except GatedRepoError:
             gated.append(repo)
-        except Exception:
-            pass  # offline etc.: let snapshot_download decide
+        except Exception:  # noqa: BLE001, S110 - offline etc.: let snapshot_download decide
+            pass
     if gated:
         print(gated_help(gated, hf_account()), file=sys.stderr)
         return 2

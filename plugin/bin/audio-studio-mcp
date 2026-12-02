@@ -1,0 +1,11 @@
+#!/bin/sh
+# Starts the Audio Studio MCP server from the local install that
+# /audio-studio:setup makes. AUDIO_STUDIO_HOME points at another install.
+home="${AUDIO_STUDIO_HOME:-$HOME/audio-studio-mcp}"
+for bin in "$home/.venv/bin/audio-studio-mcp" "$home/.venv/Scripts/audio-studio-mcp.exe"; do
+    if [ -x "$bin" ]; then
+        exec "$bin" "$@"
+    fi
+done
+echo "audio-studio: no install found in $home. Run /audio-studio:setup in Claude Code, or set AUDIO_STUDIO_HOME to the absolute path of an existing audio-studio-mcp folder." >&2
+exit 1

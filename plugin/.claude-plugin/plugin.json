@@ -1,0 +1,12 @@
+{
+  "name": "audio-studio",
+  "version": "0.1.0",
+  "description": "Make BGM, sound effects and songs from Claude with Stable Audio 3 and ACE-Step running on your own Apple Silicon Mac.",
+  "author": {
+    "name": "東京AI映像合同会社"
+  },
+  "homepage": "https://github.com/xuanjia-liu/audio-studio",
+  "repository": "https://github.com/xuanjia-liu/audio-studio",
+  "license": "MIT",
+  "keywords": ["audio", "music", "sound-effects", "bgm", "stable-audio", "mcp"]
+}

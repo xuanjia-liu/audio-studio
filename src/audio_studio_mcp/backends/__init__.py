@@ -11,9 +11,10 @@ import platform
 import subprocess
 import sys
 
-from .base import Backend, GenerationRequest, GenerationResult
+from .base import Backend, GenerationCancelled, GenerationRequest, GenerationResult, JobControl
 
-__all__ = ["Backend", "GenerationRequest", "GenerationResult", "create_backend", "resolve_backend_name"]
+__all__ = ["Backend", "GenerationCancelled", "GenerationRequest", "GenerationResult", "JobControl",
+           "create_backend", "resolve_backend_name"]
 
 BACKENDS = ("sa3-mlx", "sa3-torch")
 
@@ -22,7 +23,7 @@ def _running_under_rosetta() -> bool:
     """True when this (x86_64) process is translated by Rosetta 2 on an Apple Silicon Mac."""
     try:
         out = subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
-                             capture_output=True, text=True, timeout=5)
+                             capture_output=True, text=True, timeout=5, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
     return out.stdout.strip() == "1"

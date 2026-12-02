@@ -1,0 +1,17 @@
+{
+  "description": "Tells Claude when the local Audio Studio engine isn't installed yet, so it offers setup instead of failing.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/check-install.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

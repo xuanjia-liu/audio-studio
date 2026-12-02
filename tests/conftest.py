@@ -47,6 +47,12 @@ class FakeBackend(Backend):
         self._loaded = True
 
 
+@pytest.fixture(autouse=True)
+def own_settings(tmp_path, monkeypatch):
+    """Tests never read or write the real studio settings."""
+    monkeypatch.setenv("AUDIO_STUDIO_SETTINGS", str(tmp_path / "settings.json"))
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"

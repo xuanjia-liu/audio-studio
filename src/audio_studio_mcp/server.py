@@ -1,7 +1,7 @@
 """Audio Studio MCP server: local BGM and sound-effect generation.
 
 Tools: generate_audio, edit_audio (variation / inpaint / continue),
-process_audio (trim, loop, fades, normalize, 48 kHz WAV/OGG/FLAC export; see
+process_audio (trim, loop, fades, normalize, 48 kHz WAV/OGG/FLAC/MP3 export; see
 post.py) and unload_models. Every output gets a .json metadata sidecar.
 
 The model runtime is a pluggable backend (backends/): Stable Audio 3 on Apple
@@ -18,12 +18,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import contextvars
 import functools
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
+import time
 import traceback
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -33,8 +38,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AliasChoices, Field
 
-from . import post
-from .backends import Backend, GenerationRequest, create_backend
+from . import models, post, songs
+from .backends import Backend, GenerationCancelled, GenerationRequest, JobControl, create_backend
 from .prompts import DEFAULT_SECONDS, INSTRUCTIONS, prepare_prompt, strip_prefix
 
 REPO_DIR = Path(__file__).resolve().parents[2]
@@ -45,6 +50,9 @@ IDLE_UNLOAD_MIN = float(os.environ.get("AUDIO_STUDIO_IDLE_UNLOAD_MIN", "10"))
 _START_CWD = Path.cwd()
 
 _backend: Backend | None = None
+# Set by the studio desk around a tool call to follow progress and stop a job.
+# MCP clients leave it unset.
+job_control: contextvars.ContextVar[JobControl | None] = contextvars.ContextVar("job_control", default=None)
 
 
 def get_backend() -> Backend:
@@ -98,23 +106,65 @@ def _input_path(p: str) -> Path:
     return path
 
 
+_GENRES = {"music": "Music", "instrument": "Instrument", "sfx": "Sound effect", "song": "Song"}
+
+
+def file_tags(meta: dict | None, fallback_title: str, note: str = "") -> dict:
+    """Tags embedded in an audio file, so the prompt and seed travel with it
+    even when the .json sidecar is left behind (e.g. copied into a game engine)."""
+    meta = meta or {}
+    prompt = (meta.get("prompt_used") or meta.get("prompt") or "").strip()
+    parts = [prompt]
+    if meta.get("seed") is not None:
+        parts.append(f"seed {meta['seed']}")
+    if meta.get("model"):
+        parts.append(str(meta["model"]))
+    if isinstance(meta.get("steps"), int):
+        parts.append(f"{meta['steps']} steps, cfg {float(meta.get('cfg') or 1):g}")
+    if note:
+        parts.append(note)
+    title = meta.get("title") or " ".join(strip_prefix(prompt).split()[:6]).rstrip(" .,") or fallback_title
+    return {
+        "title": title,
+        "artist": "Stable Audio 3 (Audio Studio MCP)",
+        "comment": " | ".join(part for part in parts if part),
+        "date": str(meta.get("created") or datetime.now().isoformat(timespec="seconds"))[:10],
+        "genre": _GENRES.get(meta.get("audio_type") or ""),
+    }
+
+
 def _save_generated(backend: Backend, audio: np.ndarray, path: Path,
-                    ceiling_db: float | None, meta: dict) -> dict:
+                    ceiling_db: float | None, meta: dict, label: str | None = None) -> dict:
     """Write a 24-bit WAV at the model rate (+ .json sidecar) after the safety ceiling."""
+    return _save_take(audio, backend.sample_rate, path, ceiling_db, meta,
+                      backend.name, label or backend.model_label)
+
+
+def _save_take(audio: np.ndarray, rate: int, path: Path, ceiling_db: float | None,
+               meta: dict, runtime: str, label: str) -> dict:
     raw = post.stats(audio)
     gain = 0.0
     if ceiling_db is not None:
         audio, gain = post.peak_ceiling(audio, ceiling_db)
-    post.write(path, audio, backend.sample_rate, "wav")
     info = {"path": str(path), "seed": meta["seed"],
             "peak_dbfs": post.stats(audio)["peak_dbfs"],
             "raw_peak_dbfs": raw["peak_dbfs"], "ceiling_gain_db": round(gain, 2)}
-    meta = {**meta, "file": path.name, "sample_rate": backend.sample_rate, "bit_depth": 24,
+    meta = {**meta, "file": path.name, "sample_rate": rate, "bit_depth": 24,
             "created": datetime.now().isoformat(timespec="seconds"),
-            "backend": backend.name, "model": backend.model_label,
+            "backend": runtime, "model": label,
             **{k: v for k, v in info.items() if k != "path"}}
+    post.write(path, audio, rate, "wav", tags=file_tags(meta, path.stem))
     info["metadata"] = str(post.write_sidecar(path, meta))
     return info
+
+
+def _pick_model(backend: Backend, model: str | None) -> tuple[str | None, str, float]:
+    """(model to request, its label, its longest generation) for an optional model choice."""
+    if model and model not in backend.model_names():
+        offered = ", ".join(backend.model_names()) or backend.model_label
+        raise ToolError(f"model {model!r} is not available with this backend; choose one of {offered}")
+    label, longest = backend.model_info(model or None)
+    return model or None, label, longest
 
 
 def _audio_seconds(path: Path) -> float:
@@ -126,16 +176,16 @@ def _load_sidecar(path: Path) -> dict | None:
     p = path.with_suffix(path.suffix + ".json")
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
 def _summary(backend: Backend, prompt: str, seconds: float, n: int,
-             wall: float, included_load: bool) -> dict:
+             wall: float, included_load: bool, label: str | None = None) -> dict:
     return {
         "prompt_used": prompt,
         "seconds": round(seconds, 2),
-        "model": backend.model_label,
+        "model": label or backend.model_label,
         "wall_seconds": round(wall, 2),
         "realtime_factor": round(seconds * n / max(wall, 1e-9), 2),
         "included_model_load": included_load,
@@ -145,6 +195,19 @@ def _summary(backend: Backend, prompt: str, seconds: float, n: int,
 def _seeds(seed: int | None, n: int) -> list[int]:
     base = int(seed) if seed is not None and seed >= 0 else int(np.random.randint(0, 2**31 - 5))
     return [base + i for i in range(n)]
+
+
+async def _run(backend: Backend, seeds: list[int], req: GenerationRequest):
+    """Generate, following the desk's job control when there is one.
+
+    A stopped job keeps the candidates that finished; the returned seeds
+    match the returned audio."""
+    req.control = job_control.get()
+    try:
+        res = await backend.generate(seeds, req)
+    except GenerationCancelled:
+        raise ToolError("Stopped before the first take finished.") from None
+    return seeds[:len(res.audios)], res
 
 
 # ── MCP server ───────────────────────────────────────────────────────────────
@@ -192,6 +255,7 @@ _Seed = Annotated[int | None, Field(ge=-1, le=2**31 - 5, description="Base seed 
 _Title = Annotated[str | None, Field(description="Short name; used as the file name and stored in metadata. Auto-named if omitted.")]
 _Idea = Annotated[str, Field(description="The user's original request, verbatim and in their language. Stored in metadata only.")]
 _Ceiling = Annotated[float | None, Field(ge=-24, le=0, description="Safety ceiling in dBFS: a louder peak is turned down to this, quieter audio is untouched. null disables.")]
+_Model = Annotated[Literal["medium", "sm-music", "sm-sfx"] | None, Field(description="Model for this call; omit for the server default (AUDIO_STUDIO_SA3_MODEL). sm-music / sm-sfx are small and several times faster, good for quick drafts; up to 120 s. A seed does not give the same sound on another model. Weights not on disk yet are downloaded on first use (~1.3 GB each on macOS).")]
 # Clients sometimes send "seconds" (the name used in results and sidecars); accept it as well.
 _SECONDS_ALIASES = AliasChoices("duration_seconds", "seconds")
 
@@ -214,30 +278,32 @@ async def generate_audio(
     title: _Title = None,
     original_idea: _Idea = "",
     peak_ceiling_db: _Ceiling = -1.0,
+    model: _Model = None,
 ) -> dict:
     """Generate BGM, instrument loops/stems or sound effects from text with Stable Audio 3 (runs locally). Returns one WAV path per candidate."""
     backend = get_backend()
+    model, label, longest = _pick_model(backend, model)
     sfx_fields = (sound_source, sound_action, sound_material, sound_space)
     text, seconds = prepare_prompt(prompt, audio_type, duration_seconds, bpm, sfx_fields)
-    seconds = float(min(seconds or DEFAULT_SECONDS[audio_type], backend.max_seconds))
-    seeds = _seeds(seed, variations)
-    res = await backend.generate(seeds, GenerationRequest(
+    seconds = float(min(seconds or DEFAULT_SECONDS[audio_type], longest))
+    seeds, res = await _run(backend, _seeds(seed, variations), GenerationRequest(
         prompt=text, negative_prompt=negative_prompt or "", seconds=seconds,
-        steps=steps, cfg=cfg))
+        steps=steps, cfg=cfg, model=model))
+    label = res.model_label or label
 
-    meta = {"kind": "generate", "title": title, "original_idea": original_idea,
+    meta = {"kind": "generate", "batch": uuid.uuid4().hex[:12], "title": title, "original_idea": original_idea,
             "audio_type": audio_type, "prompt": prompt, "prompt_used": text,
-            "sound_fields": dict(zip(("source", "action", "material", "space"), sfx_fields)),
+            "sound_fields": dict(zip(("source", "action", "material", "space"), sfx_fields, strict=True)),
             "bpm": bpm, "seconds": seconds, "negative_prompt": negative_prompt,
             "cfg": cfg, "steps": steps, "variations": variations}
     stem = _auto_stem(title, text, seeds[0])
     candidates = []
-    for i, (sd, audio) in enumerate(zip(seeds, res.audios)):
+    for i, (sd, audio) in enumerate(zip(seeds, res.audios, strict=True)):
         path = _out_path(stem if variations == 1 else f"{stem}_v{i + 1}")
         candidates.append(_save_generated(backend, audio, path, peak_ceiling_db,
-                                          {**meta, "seed": sd, "candidate": i + 1}))
-    return {**_summary(backend, text, seconds, variations, res.wall_seconds,
-                       res.included_model_load), "candidates": candidates}
+                                          {**meta, "seed": sd, "candidate": i + 1}, label))
+    return {**_summary(backend, text, seconds, len(seeds), res.wall_seconds,
+                       res.included_model_load, label), "candidates": candidates}
 
 
 @_tool
@@ -260,6 +326,7 @@ async def edit_audio(
     title: _Title = None,
     original_idea: _Idea = "",
     peak_ceiling_db: _Ceiling = -1.0,
+    model: _Model = None,
 ) -> dict:
     """Edit existing audio with Stable Audio 3: variation (audio-to-audio), inpainting a time range, or continuation/extension. Returns one WAV path per candidate.
 
@@ -292,30 +359,31 @@ async def edit_audio(
         extra = {"region": [round(start, 2), seconds]}
 
     backend = get_backend()
-    req.seconds = seconds = float(min(seconds, backend.max_seconds))
+    req.model, label, longest = _pick_model(backend, model)
+    req.seconds = seconds = float(min(seconds, longest))
     if req.inpaint_range is not None:
         start, end = req.inpaint_range
         if start >= seconds:
             raise ToolError(f"nothing to regenerate: the region starts at {start:g}s but the output is "
-                            f"{seconds:g}s long (model max {backend.max_seconds:g}s)")
+                            f"{seconds:g}s long (model max {longest:g}s)")
         req.inpaint_range = (start, min(end, seconds))
         extra = {"region": [round(req.inpaint_range[0], 2), round(req.inpaint_range[1], 2)]}
-    seeds = _seeds(seed, variations)
-    res = await backend.generate(seeds, req)
+    seeds, res = await _run(backend, _seeds(seed, variations), req)
+    label = res.model_label or label
 
-    meta = {"kind": f"edit:{mode}", "title": title, "original_idea": original_idea,
+    meta = {"kind": f"edit:{mode}", "batch": uuid.uuid4().hex[:12], "title": title, "original_idea": original_idea,
             "audio_type": audio_type, "prompt": prompt, "prompt_used": text,
             "bpm": bpm, "seconds": seconds, "negative_prompt": negative_prompt,
             "cfg": cfg, "steps": steps, "variations": variations,
             "input_audio": str(src), "source": _load_sidecar(src), **extra}
     stem = _slug(title, 80) if title else f"{src.stem}_{mode}"
     candidates = []
-    for i, (sd, audio) in enumerate(zip(seeds, res.audios)):
+    for i, (sd, audio) in enumerate(zip(seeds, res.audios, strict=True)):
         path = _out_path(stem if variations == 1 else f"{stem}_v{i + 1}")
         candidates.append(_save_generated(backend, audio, path, peak_ceiling_db,
-                                          {**meta, "seed": sd, "candidate": i + 1}))
-    return {**_summary(backend, text, seconds, variations, res.wall_seconds,
-                       res.included_model_load),
+                                          {**meta, "seed": sd, "candidate": i + 1}, label))
+    return {**_summary(backend, text, seconds, len(seeds), res.wall_seconds,
+                       res.included_model_load, label),
             "mode": mode, **extra, "candidates": candidates}
 
 
@@ -334,12 +402,12 @@ async def process_audio(
     loop_crossfade_ms: Annotated[float, Field(ge=1, le=5000, description="Loop crossfade: ~50–200 ms for rhythmic BGM cut on a bar, 500–2000 ms for ambience.")] = 200.0,
     fade_in_ms: Annotated[float, Field(ge=0, le=10000)] = 0.0,
     fade_out_ms: Annotated[float, Field(ge=0, le=10000)] = 0.0,
-    format: Annotated[Literal["wav", "ogg", "flac"], Field(description="wav = 24-bit PCM; ogg = Ogg Vorbis (Unity/Godot); flac = 24-bit lossless.")] = "wav",
+    format: Annotated[Literal["wav", "ogg", "flac", "mp3"], Field(description="wav = 24-bit PCM; ogg = Ogg Vorbis (Unity/Godot); flac = 24-bit lossless; mp3 = high-quality VBR.")] = "wav",
     sample_rate: Annotated[Literal[44100, 48000], Field(description="48000 for video; 44100 keeps the model's native rate (no resampling).")] = 48000,
     ogg_quality: Annotated[float, Field(ge=0.1, le=1.0, description="Vorbis quality 0.1–1.0 (0.6 ≈ 190 kbps stereo).")] = 0.6,
     title: Annotated[str | None, Field(description="Output file name stem. Default: <input>_proc.")] = None,
 ) -> dict:
-    """Post-process and export a clip: trim, trim silence, mono, normalize (peak or LUFS), seamless loop, fades, then write 48 kHz/44.1 kHz WAV, OGG Vorbis or FLAC (+ .json sidecar). The input file is not modified. Steps run in that order. Does not load any model."""
+    """Post-process and export a clip: trim, trim silence, mono, normalize (peak or LUFS), seamless loop, fades, then write 48 kHz/44.1 kHz WAV, OGG Vorbis, FLAC, or MP3 (+ .json sidecar). The input file is not modified. Steps run in that order. Does not load any model."""
     src = _input_path(input_audio)
 
     def job():
@@ -376,15 +444,18 @@ async def process_audio(
             if gain:
                 steps_done.append(f"peak ceiling {peak_ceiling_db} dBFS ({gain:+.2f} dB)")
 
-        ext = {"wav": ".wav", "ogg": ".ogg", "flac": ".flac"}[format]
+        ext = {"wav": ".wav", "ogg": ".ogg", "flac": ".flac", "mp3": ".mp3"}[format]
         path = _out_path(_slug(title, 80) if title else f"{src.stem}_proc", ext)
-        post.write(path, audio, sr, format, ogg_quality)
+        source = _load_sidecar(src)
+        origin = source.get("source") if source and source.get("kind") == "process" else source
+        post.write(path, audio, sr, format, ogg_quality,
+                   tags=file_tags(origin, src.stem, "export: " + ", ".join(steps_done) if steps_done else ""))
         st = post.stats(audio)
         result = {"path": str(path), "format": format, "sample_rate": sr,
                   "channels": int(audio.shape[0]),
                   "seconds": round(audio.shape[-1] / sr, 3),
                   "steps": steps_done, **st, **info}
-        meta = {"kind": "process", "input_audio": str(src), "source": _load_sidecar(src),
+        meta = {"kind": "process", "input_audio": str(src), "source": source,
                 "created": datetime.now().isoformat(timespec="seconds"),
                 **{k: v for k, v in result.items() if k != "path"}, "file": path.name}
         result["metadata"] = str(post.write_sidecar(path, meta))
@@ -394,11 +465,83 @@ async def process_audio(
 
 
 @_tool
+async def generate_song(
+    prompt: Annotated[str, Field(description="Style of the song: genre, mood, instruments, kind of voice. Up to 512 characters, any language.")],
+    lyrics: Annotated[str, Field(description="Lyrics, with optional section tags like [verse], [chorus], [bridge]. Leave empty for an instrumental.")] = "",
+    instrumental: Annotated[bool, Field(description="No vocals, whatever the lyrics say.")] = False,
+    vocal_language: Annotated[str, Field(description="ISO 639-1 code of the lyrics (en, zh, ja, ko, es, fr, de…), or 'unknown' to detect it.")] = "unknown",
+    duration_seconds: Annotated[float | None, Field(ge=10, le=600, description="Length in seconds; omit to let the model fit the lyrics.")] = 60,
+    bpm: Annotated[int | None, Field(ge=30, le=300, description="Tempo; omit to let the model choose.")] = None,
+    variations: Annotated[int, Field(ge=1, le=4, description="Number of candidates (different seeds).")] = 1,
+    seed: _Seed = None,
+    title: _Title = None,
+    original_idea: _Idea = "",
+    peak_ceiling_db: _Ceiling = -1.0,
+) -> dict:
+    """Write a song with vocals and lyrics (or an instrumental) with ACE-Step 1.5, locally. 48 kHz stereo WAV per candidate. Needs ACE-Step installed (studio desk Settings > Models, or `audio-studio-mcp --download ace-step`)."""
+    if not songs.engine.installed():
+        raise ToolError("ACE-Step 1.5 is not installed. Download it in the studio desk (Settings > Models) "
+                        "or run: audio-studio-mcp --download ace-step")
+    if not prompt.strip() and not lyrics.strip():
+        raise ToolError("Describe the song, or give lyrics.")
+    seeds = _seeds(seed, variations)
+    control = job_control.get()
+    if control is not None:
+        control.total = len(seeds)
+    sung = bool(lyrics.strip()) and not instrumental
+    language = vocal_language or "unknown"
+    if sung and language == "unknown":
+        language = songs.guess_language(lyrics)
+    request = {"caption": prompt.strip()[:512], "lyrics": songs.with_sections(lyrics)[:4096],
+               "instrumental": instrumental, "vocal_language": language, "bpm": bpm,
+               "duration": duration_seconds or -1, "seeds": seeds}
+    if sung:
+        # The planner's rewrite of a short style ("Xmas") tends to describe an
+        # instrumental and the vocals vanish; keep the user's own style text.
+        request["use_cot_caption"] = False
+    work = Path(tempfile.mkdtemp(prefix=".song-", dir=_ensure_output_dir()))
+    t0 = time.time()
+    try:
+        audios, cold = await asyncio.to_thread(songs.engine.generate, request, work, control)
+        meta = {"kind": "song", "batch": uuid.uuid4().hex[:12], "title": title, "original_idea": original_idea,
+                "audio_type": "song", "prompt": prompt, "prompt_used": prompt, "lyrics": lyrics,
+                "instrumental": instrumental or not lyrics.strip(), "vocal_language": language,
+                "bpm": bpm, "variations": variations}
+        stem = _slug(title, 80) if title else f"{datetime.now():%Y%m%d-%H%M%S}_{_slug(prompt) or 'song'}_{seeds[0]}"
+        candidates = []
+        seconds = 0.0
+        for i, item in enumerate(audios):
+            audio, rate = post.read(item["path"])
+            seconds = audio.shape[-1] / rate
+            path = _out_path(stem if len(audios) == 1 else f"{stem}_v{i + 1}")
+            found = item.get("meta") or {}
+            take = {**meta, "seed": item.get("seed", seeds[min(i, len(seeds) - 1)]), "candidate": i + 1,
+                    "seconds": round(seconds, 2), "detected": found}
+            if not take["bpm"] and found.get("cot_bpm"):
+                take["bpm"] = found["cot_bpm"]
+            candidates.append(_save_take(audio, rate, path, peak_ceiling_db, take, "ace-step", songs.engine.label))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if control is not None:
+        control.done = len(candidates)
+    wall = time.time() - t0
+    return {"prompt_used": prompt, "seconds": round(seconds, 2), "model": songs.engine.label,
+            "wall_seconds": round(wall, 2), "realtime_factor": round(seconds * len(candidates) / max(wall, 1e-9), 2),
+            "included_model_load": cold, "candidates": candidates}
+
+
+def _ensure_output_dir() -> Path:
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    return OUTPUT_DIR
+
+
+@_tool
 async def unload_models() -> dict:
-    """Free the ~5–7 GB of memory held by the loaded models now (they reload on the next call)."""
+    """Free the memory held by the loaded models now: Stable Audio (~5–7 GB) and ACE-Step if it is running. They reload on the next call."""
+    song = await asyncio.to_thread(songs.engine.stop)
     if _backend is None:
-        return {"unloaded": False}
-    return {"unloaded": await _backend.unload()}
+        return {"unloaded": song}
+    return {"unloaded": (await _backend.unload()) or song}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -406,8 +549,21 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="audio-studio-mcp", description=__doc__.split("\n")[0])
     ap.add_argument("--http", type=int, metavar="PORT",
                     help="serve streamable HTTP on 127.0.0.1:PORT instead of stdio (local only)")
+    ap.add_argument("--ui", nargs="?", const=8787, type=int, metavar="PORT",
+                    help="open the studio UI on 127.0.0.1 (default 8787)")
+    ap.add_argument("--no-browser", action="store_true",
+                    help="with --ui, do not open a browser window")
     ap.add_argument("--preload", action="store_true", help="load models at startup")
+    ap.add_argument("--download", choices=sorted(models.PACKS), metavar="MODEL",
+                    help=f"download a model and exit ({', '.join(models.PACKS)})")
     args = ap.parse_args(argv)
+
+    if args.download:
+        sys.exit(_download_cli(args.download))
+
+    if args.ui is not None and args.http:
+        print("audio-studio-mcp: use either --ui or --http, not both", file=sys.stderr)
+        sys.exit(2)
 
     try:
         backend = get_backend()
@@ -415,16 +571,44 @@ def main(argv: list[str] | None = None) -> None:
         print(f"audio-studio-mcp: {e}", file=sys.stderr)
         sys.exit(1)
     backend.start_idle_reaper(IDLE_UNLOAD_MIN)
+    songs.engine.start_idle_reaper(IDLE_UNLOAD_MIN)
     if args.preload:
-        if args.http:
+        if args.http or args.ui is not None:
             backend.preload()
         else:
             _preload_when_ready = True
+
+    if args.ui is not None:
+        from .studio import serve
+        serve(args.ui, open_browser=not args.no_browser)
+        return
 
     if args.http:
         server.run("streamable-http", host="127.0.0.1", port=args.http)
     else:
         server.run()
+
+
+def _download_cli(pack_id: str) -> int:
+    finished = []
+    job = models.start_download(pack_id, on_done=finished.append)
+    label = models.PACKS[pack_id].label
+    while not finished:
+        time.sleep(1)
+        view = job.view()
+        if view["phase"] == "download" and view["total"]:
+            line = (f"{label}: {view['done'] / 1e9:.2f} of {view['total'] / 1e9:.2f} GB"
+                    f"  {view['speed'] / 1e6:.1f} MB/s  {view['file']}")
+        else:
+            line = f"{label}: {view['message']}"
+        print(f"\r{line[:110]:<110}", end="", file=sys.stderr, flush=True)
+    view = job.view()
+    print(file=sys.stderr)
+    if view["phase"] != "done":
+        print(f"audio-studio-mcp: {view['error'] or view['message']}", file=sys.stderr)
+        return 1
+    print(f"{label} is ready.", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":

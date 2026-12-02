@@ -56,6 +56,7 @@ class SA3TorchBackend(Backend):
                                f"choose one of {', '.join(MODELS)}")
         self.upstream_model, self.decoder, self.max_seconds = MODELS[self.dit]
         self.model_label = f"{self.dit} + {self.decoder}"
+        self.default_model = self.dit
 
         # Upstream prints to stdout (e.g. "flash_attn not installed"), which
         # would corrupt the stdio JSON-RPC stream: import and call it with
@@ -63,8 +64,8 @@ class SA3TorchBackend(Backend):
         if str(upstream_dir) not in sys.path:
             sys.path.insert(0, str(upstream_dir))
         with contextlib.redirect_stdout(sys.stderr):
-            import torch
             import stable_audio_3
+            import torch
             from stable_audio_3.models import transformer
         if transformer.flex_attention_compiled is not None and importlib.util.find_spec("triton") is None:
             transformer.flex_attention_compiled = None
@@ -72,7 +73,10 @@ class SA3TorchBackend(Backend):
         self.device = device or os.environ.get("AUDIO_STUDIO_DEVICE") or (
             "cuda" if torch.cuda.is_available() else "cpu")
 
+        # One model on the GPU at a time: switching frees the other one first, so
+        # an 8 GB card never holds medium and a small model together.
         self._model = None
+        self._model_name: str | None = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sa3-torch")
 
     @property
@@ -82,16 +86,28 @@ class SA3TorchBackend(Backend):
     def loaded(self) -> bool:
         return self._model is not None
 
-    def _load(self) -> bool:
-        """Load the model if needed; returns whether this call loaded it."""
-        if self._model is not None:
+    def model_names(self) -> tuple[str, ...]:
+        return tuple(MODELS)
+
+    def model_info(self, model: str | None) -> tuple[str, float]:
+        name = model or self.dit
+        _, decoder, longest = MODELS[name]
+        return f"{name} + {decoder}", longest
+
+    def _load(self, name: str | None = None) -> bool:
+        """Load a model if needed; returns whether this call loaded it."""
+        name = name or self.dit
+        if self._model is not None and self._model_name == name:
             return False
-        if self.device == "cpu" and self.dit == "medium":
+        if self._model is not None:
+            self._unload()
+        if self.device == "cpu" and name == "medium":
             print("[audio-studio] warning: no CUDA GPU found; medium on CPU is very slow "
                   "(AUDIO_STUDIO_SA3_MODEL=sm-music / sm-sfx run on CPU)", file=sys.stderr)
         with contextlib.redirect_stdout(sys.stderr):
             self._model = self._sa3.StableAudioModel.from_pretrained(
-                self.upstream_model, device=self.device)
+                MODELS[name][0], device=self.device)
+        self._model_name = name
         self.sample_rate = int(self._model.model.sample_rate)
         return True
 
@@ -99,6 +115,7 @@ class SA3TorchBackend(Backend):
         if self._model is None:
             return False
         self._model = None
+        self._model_name = None
         gc.collect()
         if self._torch.cuda.is_available():
             self._torch.cuda.empty_cache()
@@ -113,15 +130,16 @@ class SA3TorchBackend(Backend):
         return sr, self._torch.from_numpy(audio)
 
     def _generate(self, seeds: list[int], req: GenerationRequest) -> GenerationResult:
-        res = GenerationResult()
+        name = req.model or self.dit
+        res = GenerationResult(model_label=self.model_info(name)[0])
         with contextlib.redirect_stdout(sys.stderr):
             t0 = time.time()
-            res.included_model_load = self._load()
+            res.included_model_load = self._load(name)
             # generate() defaults sample_size to 120 s of audio and clamps to it;
             # use the model's own maximum (380 s for medium).
-            kw = dict(prompt=req.prompt, duration=req.seconds, steps=req.steps,
-                      cfg_scale=req.cfg, apg_scale=1.0,
-                      sample_size=int(self._model.model_config["sample_size"]))
+            kw = {"prompt": req.prompt, "duration": req.seconds, "steps": req.steps,
+                  "cfg_scale": req.cfg, "apg_scale": 1.0,
+                  "sample_size": int(self._model.model_config["sample_size"])}
             # Like the MLX backend: the negative prompt only matters with CFG.
             if req.cfg != 1.0 and req.negative_prompt.strip():
                 kw["negative_prompt"] = req.negative_prompt.strip()

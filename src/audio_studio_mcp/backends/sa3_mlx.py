@@ -52,6 +52,7 @@ class SA3MLXBackend(Backend):
                                f"choose one of {', '.join(MODELS)}")
         self.decoder, self.max_seconds = MODELS[self.dit]
         self.model_label = f"{self.dit} + {self.decoder}"
+        self.default_model = self.dit
 
         # Upstream resolves weights relative to the MLX dir and prints progress
         # to stdout, which would corrupt the stdio JSON-RPC stream. Import with
@@ -82,6 +83,23 @@ class SA3MLXBackend(Backend):
     @property
     def executor(self) -> Executor:
         return self._g._MLX_EXECUTOR
+
+    def model_names(self) -> tuple[str, ...]:
+        return tuple(MODELS)
+
+    def model_info(self, model: str | None) -> tuple[str, float]:
+        name = model or self.dit
+        decoder, longest = MODELS[name]
+        return f"{name} + {decoder}", longest
+
+    def downloaded(self, model: str) -> bool | None:
+        # Upstream's manifest: the files each model needs, relative to the MLX dir.
+        try:
+            import weights
+        except ImportError:
+            return None
+        files = [*weights.DIT_BUNDLES.get(model, []), *weights.SHARED]
+        return bool(files) and all((self.mlx_dir / rel).exists() for rel, _ in files)
 
     def _get_dit_any_length(self, dit_name, T_lat, dtype, lora_specs=None, num_steps=8):
         g = self._g
@@ -121,20 +139,24 @@ class SA3MLXBackend(Backend):
             g.get_decoder(self.decoder)
 
     def _generate(self, seeds: list[int], req: GenerationRequest) -> GenerationResult:
-        kw = dict(prompt=req.prompt, negative_prompt=req.negative_prompt,
-                  seconds=req.seconds, steps=req.steps, cfg=req.cfg, apg=1.0,
-                  sigma_max=1.0)
+        kw = {"prompt": req.prompt, "negative_prompt": req.negative_prompt,
+              "seconds": req.seconds, "steps": req.steps, "cfg": req.cfg, "apg": 1.0,
+              "sigma_max": 1.0}
         if req.init_audio:
             kw.update(a2a_audio_path=req.init_audio, sigma_max=req.init_strength)
         if req.inpaint_audio:
             kw.update(inpaint_audio_path=req.inpaint_audio,
                       inpaint_range_sec=req.inpaint_range)
-        res = GenerationResult()
+        dit = req.model or self.dit
+        decoder = MODELS[dit][0]
+        # Each model keeps its own DiT in memory (medium ~2.8 GB, small ~0.9 GB),
+        # so switching between a draft model and medium does not reload weights.
+        res = GenerationResult(model_label=f"{dit} + {decoder}")
         with contextlib.redirect_stdout(sys.stderr):
             t0 = time.time()
             for i, seed in enumerate(seeds):
                 audio, timings = self._g.run_generation(
-                    dit_name=self.dit, decoder_name=self.decoder, seed=seed, **kw)
+                    dit_name=dit, decoder_name=decoder, seed=seed, **kw)
                 res.audios.append(audio)
                 if i == 0:
                     res.included_model_load = timings.get("dit_load_ms", 0) > 0

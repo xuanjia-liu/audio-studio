@@ -69,6 +69,17 @@ flowchart LR
 
 ## 🚀 Quick start
 
+### Claude Code plugin (macOS, Apple Silicon)
+
+The plugin registers the server, checks at the start of each session whether the engine is installed, and adds `/audio-studio:setup` and `/audio-studio:desk`.
+
+```bash
+claude plugin marketplace add xuanjia-liu/audio-studio
+claude plugin install audio-studio@audio-studio-mcp
+```
+
+Then run `/audio-studio:setup` in Claude Code. It clones this repo into `~/audio-studio-mcp`, runs `install.sh` (the requirements are the same as below), and tells you when to reconnect. To use an install you already have, set `AUDIO_STUDIO_HOME` to its absolute path in the `env` block of `~/.claude/settings.json`. On Windows, use the manual install below. More in [plugin/README.md](plugin/README.md).
+
 ### macOS (Apple Silicon)
 
 **Requirements:**
@@ -78,8 +89,8 @@ flowchart LR
 - `git` and [`ffmpeg`](https://ffmpeg.org) (`brew install ffmpeg`)
 
 ```bash
-git clone https://github.com/kanaworksai-hue/audio-studio-mcp.git
-cd audio-studio-mcp
+git clone https://github.com/xuanjia-liu/audio-studio.git
+cd audio-studio
 ./install.sh
 ```
 
@@ -99,8 +110,8 @@ claude mcp add --scope user audio-studio -- /path/to/audio-studio-mcp/.venv/bin/
 - A free [Hugging Face](https://huggingface.co) account. The PyTorch weights are gated: open [stabilityai/stable-audio-3-medium](https://huggingface.co/stabilityai/stable-audio-3-medium) and accept the license once
 
 ```powershell
-git clone https://github.com/kanaworksai-hue/audio-studio-mcp.git
-cd audio-studio-mcp
+git clone https://github.com/xuanjia-liu/audio-studio.git
+cd audio-studio
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
@@ -144,12 +155,20 @@ On macOS, downloads are anonymous; logging in with `hf auth login` raises Huggin
 
 > [!TIP]
 > **Let your agent install it.** Paste this into Claude Code:
-> *"Install https://github.com/kanaworksai-hue/audio-studio-mcp by following its README, including the notes for AI agents, then register it as an MCP server."*
+> *"Install https://github.com/xuanjia-liu/audio-studio by following its README, including the notes for AI agents, then register it as an MCP server."*
 >
 > **Notes for AI agents (Windows only; macOS needs no login):** the weights are gated and need the user's own Hugging Face login.
 > - Before downloading weights, check the login with `hf auth whoami` (after the first installer run: `.venv\Scripts\hf.exe auth whoami`). `install.ps1` checks it too and stops with `ACTION NEEDED` when nobody is logged in.
 > - If the user is not logged in, or the download fails with 401/403 (license not accepted, or accepted with another account), stop and pass the steps the installer printed on to the user: create a free account, accept the license on each model page, then run `hf auth login` in their own terminal. Wait until they say they are done, then re-run the installer.
 > - Never ask the user to paste their token into the chat, and don't use `-SkipWeights` to get past this: generation would fail later with the same error.
+
+To download a model without the desk, for example ACE-Step for `generate_song`:
+
+```bash
+.venv/bin/audio-studio-mcp --download ace-step     # or medium, sm-music, sm-sfx
+```
+
+ACE-Step needs `git` and `uv` and installs into its own environment under `vendor/ace-step`.
 
 Then just ask:
 
@@ -163,7 +182,8 @@ Then just ask:
 |---|---|
 | `generate_audio` | Text to BGM, instrument loop/stem or sound effect. 1–4 candidates per call, `bpm`, structured SFX fields |
 | `edit_audio` | `variation` (re-style the whole clip), `inpaint` (regenerate a time range), `continue` (extend). 1–4 candidates |
-| `process_audio` | Trim → trim silence → mono → resample / loudness → seamless loop → fades → peak normalize or ceiling → WAV / OGG / FLAC. Never modifies the input |
+| `process_audio` | Trim → trim silence → mono → resample / loudness → seamless loop → fades → peak normalize or ceiling → WAV / OGG / FLAC / MP3. Never modifies the input |
+| `generate_song` | Songs with vocals and lyrics (or instrumentals) with ACE-Step 1.5, 10 s to 10 min, 50+ languages. Needs ACE-Step installed |
 | `unload_models` | Free the model memory right away |
 
 <details>
@@ -176,6 +196,49 @@ Then just ask:
 - **`process_audio` normalization**: `peak` is common for SFX. `loudness` normalizes to a target LUFS: −14 for streaming/video, −16 for game BGM, −23 for broadcast.
 
 Generated files are 44.1 kHz 24-bit stereo WAV, written to `outputs/` in this folder. Each one has a `<name>.json` next to it. Processed files keep the original generation info under `source`.
+
+The prompt, seed and model are also written into each file's own tags (WAV INFO, FLAC and OGG comments, MP3 ID3), so they survive when only the audio is copied into a game engine or editor. An MP3's comment tag needs ffmpeg.
+
+- **`model`** (generate and edit): `medium`, `sm-music` or `sm-sfx` for this call only. The small models are several times faster and good for drafts, up to 120 s. A seed gives a different sound on another model. Weights that are not on disk yet download on first use (about 1.3 GB each on macOS).
+</details>
+
+## 🎛️ Studio desk and Mac app
+
+Besides the MCP tools, the server has a small studio in the browser for generating, auditioning, editing and exporting without a chat client. It uses the same tools and writes to the same `outputs/` folder.
+
+```bash
+.venv/bin/audio-studio-mcp --ui            # opens http://127.0.0.1:8787/
+.venv/bin/audio-studio-mcp --ui 8790 --no-browser
+```
+
+On a Mac you can wrap it in a native window. Building needs the Xcode Command Line Tools and macOS 14 or later:
+
+```bash
+macos/build-app.sh                         # builds "Audio Studio.app" in this folder
+open "Audio Studio.app"                     # or double-click "Open Audio Studio.command"
+```
+
+The app starts the studio on the first free port from 8787 to 8796 and stops it when you quit. If a studio is already running, the app uses it and leaves it running. Exports and saves open a macOS save panel. The server log is at `~/Library/Logs/Audio Studio.log`.
+
+The studio only listens on `127.0.0.1` and refuses requests from other sites, so a web page open in your browser cannot drive it. Use either `--ui` or `--http` in one process, not both.
+
+<details>
+<summary><b>What the desk does</b></summary>
+
+- **Takes from one request stay together.** Switch between them with the A–D buttons or the keys 1–4. The playhead keeps its place, so you can compare them.
+- **Remix** loads a take's prompt, type, length, tempo and settings back into the composer. Tick *Same seed* to make the same take again.
+- **Rename, star, search and filter** the reel. Starred takes have their own filter. *Move to Trash* can be undone from the message that appears, and *Keep only B* clears the other takes from a request.
+- **Progress** shows which take is running and roughly how long is left, once the desk has timed a warm run. With several takes you can stop after the current one and keep what finished.
+- **Prompt help:** a word count, warnings for vocal words and non-English prompts, and the exact text the model will read.
+- **Export presets** for game effects, game loops and video. The desk remembers your last settings. *Hear the seam* plays the end of a loop running into its start before you export.
+- **Import** WAV, FLAC, OGG, MP3, AIFF, M4A and more with the import button or by dropping files on the reel. WAV, FLAC, OGG and MP3 stay as they are; other formats become WAV. Imported audio can be extended, restyled, repainted and exported like any take.
+- **Drafts:** turn on *Draft* to generate with the small model for the type (several times faster). A draft's *Make final* offers new takes on the full model, or *Keep this shape*, which restyles the draft on the full model.
+- **Songs:** the *Song* tab writes songs with vocals using ACE-Step 1.5 (MIT license). Describe the style, add lyrics with `[verse]` / `[chorus]` tags or leave them empty for an instrumental, and pick the language or let it detect. The first song after a break loads the model (about a minute); a 30 s song then takes about 20 s on an M-series Mac. *Write lyrics* drafts lyrics (and a fuller style for a short idea like "Xmas") with ACE-Step's planner. Lyrics without section tags get a `[verse]` tag, since ACE-Step sings tagged lyrics far more reliably, and songs shorter than 30 s rarely reach the vocals.
+- **Models:** *Settings > Models* downloads, shows and deletes each model: Stable Audio 3 medium (6.9 GB, required), the two small draft models (1.4 GB each, sharing files), and ACE-Step 1.5 (about 11 GB with its runtime, the turbo renderer and the 1.7B song planner). Songs can also use the faster 0.6B planner (1.4 GB) or the larger XL turbo renderer (20 GB, about 10× slower); **Use** picks which one songs run with. Downloads show progress, resume after a stop, and run one at a time. Deleting medium stops the studio from generating until you download it again; the desk warns before it does.
+- **Prompt library:** *Save* under the prompt, or *Save prompt…* in a take's menu, keeps a prompt with a name, tags and optionally its seed. Open it from *Library*, search and filter by tag, and export or import it as a JSON file to share. It is one library for all projects.
+- **Light and dark** follow the system. The Mac app shows a notification and a dock badge when a take finishes in the background.
+
+Keys: <kbd>Space</kbd> play or pause, <kbd>↑</kbd> <kbd>↓</kbd> move between takes, <kbd>1</kbd>–<kbd>4</kbd> pick a take, <kbd>S</kbd> star, <kbd>L</kbd> loop playback, <kbd>/</kbd> search, <kbd>⌘</kbd><kbd>↩</kbd> generate.
 </details>
 
 ## ⚙️ Configuration
@@ -193,6 +256,8 @@ Generated files are 44.1 kHz 24-bit stereo WAV, written to `outputs/` in this fo
 | `AUDIO_STUDIO_SA3_DIR` | `<repo>/vendor/stable-audio-3` | Use another stable-audio-3 checkout |
 | `AUDIO_STUDIO_BACKEND` | `auto` | `auto`, `sa3-mlx` (Apple Silicon) or `sa3-torch` (PyTorch, NVIDIA) |
 | `AUDIO_STUDIO_FFMPEG` | `ffmpeg` on `PATH` | Path to ffmpeg |
+| `AUDIO_STUDIO_ACE_DIR` | `<repo>/vendor/ace-step` | Where ACE-Step 1.5, its Python environment and its weights live |
+| `AUDIO_STUDIO_LIBRARY` | your app-data folder | The studio desk's prompt library file. macOS: `~/Library/Application Support/Audio Studio/prompts.json` |
 
 Pass them with `claude mcp add ... -e NAME=value` or in the `env` block of your client config.
 </details>
@@ -314,6 +379,7 @@ Other ways to help: [open an issue](https://github.com/kanaworksai-hue/audio-stu
 
 ```bash
 uv run pytest                              # offline tests, no model needed
+uv run ruff check                          # lint
 .venv/bin/python scripts/smoke_test.py     # end-to-end with the real model (~30 s on an M1)
 ```
 
@@ -322,6 +388,8 @@ On Windows: `.venv\Scripts\python scripts\smoke_test.py` (~45 s on an RTX 3060, 
 ```
 src/audio_studio_mcp/
   server.py            MCP tools (backend-independent)
+  studio.py            studio desk server (--ui)
+  ui/                  studio desk page, script, style and bundled font
   prompts.py           prompt building and the instructions sent to clients
   post.py              post-processing and export
   backends/base.py     backend interface

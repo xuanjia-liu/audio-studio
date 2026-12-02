@@ -15,8 +15,8 @@ TRACK_TYPE_PREFIXES = {
 }
 DEFAULT_SECONDS = {"music": 60.0, "instrument": 12.0, "sfx": 5.0, "raw": 30.0}
 
-_LENGTH_RE = re.compile(r"\s*\.?\s*Length:\s*(\d+(?:\.\d+)?)\s*seconds?\.?\s*$", re.I)
-_BPM_RE = re.compile(r"\bBPM\b", re.I)
+_LENGTH_RE = re.compile(r"\s*\.?\s*Length:\s*(\d+(?:\.\d+)?)\s*seconds?\.?\s*$", re.IGNORECASE)
+_BPM_RE = re.compile(r"\bBPM\b", re.IGNORECASE)
 _PREFIX_RE = re.compile(r"^TrackType:[^,]*,\s*(VocalType:[^,]*,\s*)?")
 
 
@@ -54,7 +54,8 @@ Local Stable Audio 3 running on this machine, for BGM and sound effects.
 Instrumental only — it cannot produce intelligible vocals/lyrics.
 generate_audio/edit_audio write 44.1 kHz 24-bit stereo WAV + a .json sidecar
 (prompt, seed, settings) next to each file; process_audio trims, loops, fades,
-normalizes and exports 48 kHz WAV/OGG/FLAC for video or game engines.
+normalizes and exports 48 kHz WAV/OGG/FLAC/MP3 for video or game engines
+(MP3 pads both ends, so use WAV/OGG/FLAC for seamless loops).
 
 Prompting (official SA3 prompt guide + prompt-assistant rules):
 - Pick audio_type; the server adds the official prefix the model was trained on:
@@ -87,6 +88,10 @@ Prompting (official SA3 prompt guide + prompt-assistant rules):
   not help. For stronger prompt adherence or to use negative_prompt, raise cfg
   (try 3–7, ≈2× slower). Results vary a lot per seed: use variations=2–4 and
   pick; candidates use seeds seed, seed+1, … so any one is reproducible.
+- For quick drafts pass model="sm-music" or "sm-sfx" (several times faster,
+  up to 120 s); then generate the keeper with the default model, or restyle
+  the draft with edit_audio variation (strength ~0.5). A seed does not carry
+  over between models.
 - Loudness is not mastered: generated files only get a safety ceiling (peak
   above −1 dBFS is turned down, never up). Use process_audio to normalize.
 """

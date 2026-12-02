@@ -1,0 +1,14 @@
+{
+  "name": "audio-studio-mcp",
+  "description": "Audio Studio: local BGM, sound-effect and song generation for Claude Code.",
+  "owner": {
+    "name": "xuanjia-liu"
+  },
+  "plugins": [
+    {
+      "name": "audio-studio",
+      "source": "./plugin",
+      "description": "Make BGM, sound effects and songs from Claude with Stable Audio 3 and ACE-Step running on your own Apple Silicon Mac."
+    }
+  ]
+}

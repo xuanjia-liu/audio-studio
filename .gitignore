@@ -18,6 +18,11 @@ outputs/
 *.flac
 *.mp3
 
+# Built Mac app (regenerate with macos/build-app.sh)
+Audio Studio.app/
+macos/AudioStudio
+macos/AppIcon.iconset/
+
 # Local config / tooling
 .env
 .env.*
